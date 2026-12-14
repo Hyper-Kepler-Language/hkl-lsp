@@ -183,6 +183,50 @@ jobs:
         # skipped the next time.
         run: npx vsce publish --oidc --skip-duplicate --packagePath ../vsix/*.vsix
 
+      # vsce says "Published" when the Marketplace took the upload, not when it keeps
+      # it: the very first release of the extension lost every system but the first.
+      # So each system is looked for where VS Code downloads it. One that is not there
+      # after a while is uploaded once more; one that is still missing then stops the
+      # job, before the tag says that the release is published.
+      - name: Every system is on the Marketplace
+        working-directory: vscode
+        run: |
+          set -eu
+          base="https://marketplace.visualstudio.com/_apis/public/gallery/publishers/HyperKeplerLanguage/vsextensions/hkl/$VERSION/vspackage"
+          missing() {
+            for file in ../vsix/hkl-*-"$VERSION".vsix; do
+              target=$(basename "$file" "-$VERSION.vsix")
+              target=${target#hkl-}
+              code=$(curl -s -o /dev/null -w '%{http_code}' "$base?targetPlatform=$target")
+              [ "$code" = 200 ] || echo "$file"
+            done
+          }
+          # Waits up to `$1` minutes for every system.
+          wait_for_all() {
+            i=0
+            while [ "$i" -lt "$1" ]; do
+              left=$(missing)
+              [ -z "$left" ] && return 0
+              i=$((i + 1))
+              sleep 60
+            done
+            return 1
+          }
+          if wait_for_all 15; then
+            echo "every system of $VERSION is on the Marketplace"
+            exit 0
+          fi
+          left=$(missing)
+          echo "::warning title=Uploaded again::not on the Marketplace after 15 minutes: $(echo $left | tr '\n' ' ')"
+          # shellcheck disable=SC2086
+          npx vsce publish --oidc --skip-duplicate --packagePath $left
+          if wait_for_all 20; then
+            echo "every system of $VERSION is on the Marketplace"
+            exit 0
+          fi
+          echo "::error title=Not on the Marketplace::$(missing | tr '\n' ' ')"
+          exit 1
+
       # The tag marks the release of hkl as published; the packages are there too.
       - name: Release here
         env:
