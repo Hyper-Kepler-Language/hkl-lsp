@@ -30,7 +30,7 @@ import uri;
 import wire;
 
 // What `--version` and `initialize` say (the version of the Rust server's `Cargo.toml`).
-private const str lsp_version = "0.1.0";
+private const str lsp_version = "0.2.0";
 
 // A module the document imports itself, as far as the editor features need it. The
 // modules those import are not listed: a file only sees what it imports directly.
@@ -301,7 +301,7 @@ private JsonValue lsp_diagnostics(ref LspDoc doc) {
     mut JsonValue diagnostics = json_array();
     for (int i in 0..(ref doc.analysis.problems).len()) {
         ref LspProblem p = ref doc.analysis.problems[i];
-        int severity = if p.warning { 2; } else { 1; };
+        int severity = if p.info { 3; } else if p.warning { 2; } else { 1; };
         JsonValue one = json_put(json_put(json_put(json_put(json_object(),
             "range", lsp_doc_range(ref doc, copy p.start, copy p.end)),
             "severity", json_of_int(copy severity)),
@@ -652,7 +652,9 @@ private str lsp_keyword_note(copy Kw kw) {
         Kw::Switch => "`switch by value { ... }`: must be exhaustive. `default => ...` is the catch-all arm.",
         Kw::By => "`switch by value { ... }`: must be exhaustive. `default => ...` is the catch-all arm.",
         Kw::Unsafe => "`unsafe { }`: allows raw pointer use and calls to `extern` functions.",
+        Kw::Extern => "`extern \"C\" { ... }` declares functions of C. `extern \"C\" int32 name(...) { ... }` is a function that C can call, and `extern function<...>` a C function as a value.",
         Kw::NoneValue => "`none`: the empty value of a `T?`.",
+        Kw::Null => "`null<T>`: the pointer to nothing, the same as `0 as ptr<T>`.",
         default => "",
     };
 }
@@ -813,6 +815,7 @@ private List<Kw> lsp_keywords() {
     (borrow out).push(Kw::True);
     (borrow out).push(Kw::False);
     (borrow out).push(Kw::NoneValue);
+    (borrow out).push(Kw::Null);
     (borrow out).push(Kw::SelfValue);
     (borrow out).push(Kw::Const);
     (borrow out).push(Kw::Format);

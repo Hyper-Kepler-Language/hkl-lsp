@@ -30,12 +30,15 @@ import hklc::token;
 import hklc::typeck;
 import hklc::types;
 
-// An error or warning, as byte offsets into the document.
+// An error, a warning or an info, as byte offsets into the document.
 public type LspProblem {
     public int start;
     public int end;
     public String message;
     public bool warning;
+    // Says what the compiler did, like a value that was not given and is zero. It is
+    // a warning too, which stops nothing.
+    public bool info;
 }
 
 // The type of the expression at `start..end`.
@@ -289,7 +292,7 @@ private LspProblem lsp_problem(ref List<LspLoadedFile> files, ref Diag diag) {
         }
         String msg = shown_message(ref diag.message, copy index);
         ref String name = ref file.name;
-        return new LspProblem(copy start, copy end, format "{msg} (in `{name}`, line {line})", copy diag.is_warning);
+        return new LspProblem(copy start, copy end, format "{msg} (in `{name}`, line {line})", copy diag.is_warning, copy diag.is_info);
     }
     mut int start = copy diag.span.start;
     if start > size {
@@ -313,7 +316,7 @@ private LspProblem lsp_problem(ref List<LspLoadedFile> files, ref Diag diag) {
             start -= 1;
         }
     }
-    return new LspProblem(copy start, copy end, shown_message(ref diag.message, 0), copy diag.is_warning);
+    return new LspProblem(copy start, copy end, shown_message(ref diag.message, 0), copy diag.is_warning, copy diag.is_info);
 }
 
 // ----- packages -----
@@ -827,7 +830,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             }
             // Borrows are only checked once every type is right.
             if lsp_only_warnings(ref result.diags) {
-                lsp_add_diags(borrow diags, check_borrows(ref module, ref result.info, ref resolved.block_modes));
+                lsp_add_diags(borrow diags, check_borrows(ref module, borrow result.info, ref resolved.block_modes));
             }
             lsp_add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));
             relocate(ref module, borrow diags);
@@ -835,7 +838,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             // is shown too: as a warning, because the program itself is correct and
             // `hklc check` accepts it.
             if lsp_only_warnings(ref diags) {
-                TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>(), new String("")));
+                TypeInfo info = replace(borrow result.info, new TypeInfo(new Map<Span, Ty>(), new Map<Span, TyMap>(), new Map<Span, bool>(), new Map<Span, bool>(), new Map<Span, Naming>(), new Map<Span, InvokeKind>(), new Map<Span, bool>(), new String(""), new Map<Span, String>(), new Map<Span, String>(), new Map<Span, bool>()));
                 // Only what it says is wanted, not the code itself.
                 mut GenOptions options = plain_options();
                 options.whole = false;
@@ -871,7 +874,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             }
         }
         if !seen {
-            (borrow out.problems).push(new LspProblem(copy p.start, copy p.end, new String(ref p.message), copy p.warning));
+            (borrow out.problems).push(new LspProblem(copy p.start, copy p.end, new String(ref p.message), copy p.warning, copy p.info));
         }
     }
     return out;

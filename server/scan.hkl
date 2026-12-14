@@ -532,7 +532,8 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
                 container = new String(ref name);
             }
             pending = ScanPending::Block(move container, false);
-        } else if in_decls && scan_kw_at(ref toks, copy i, Kw::Extern) {
+        } else if in_decls && scan_kw_at(ref toks, copy i, Kw::Extern) && scan_sign_at(ref toks, i + 2, Punct::LBrace) {
+            // `extern "C" { ... }`; `extern "C" int32 name(...) { ... }` is a function.
             pending = ScanPending::Block(none, false);
         } else if in_decls
             && scan_ident_at(ref toks, copy i)
@@ -665,6 +666,7 @@ private List<Highlight> scan_classify(ref List<Token> toks, ref ScanState s, ref
                         Kw::True => mod_literal,
                         Kw::False => mod_literal,
                         Kw::NoneValue => mod_literal,
+                        Kw::Null => mod_literal,
                         Kw::Copy => mod_passing,
                         Kw::Deep => mod_passing,
                         Kw::Ref => mod_passing,
