@@ -1,0 +1,193 @@
+# Publishes the VS Code extension to the Visual Studio Marketplace for each new
+# release of hkl, so that installed copies update themselves.
+#
+# The release workflow of hkl cannot start a workflow here, so this one looks for
+# new releases itself, every hour. It takes the newest release of hkl that is not a
+# pre-release, and does nothing when this repository has its tag already. Otherwise:
+#
+# - It checks out the commit of hkl-lsp that the release pins as its `lsp`
+#   submodule, so the extension's code is that of the server in the release.
+# - It takes hklc and hkl-lsp from the release's archives, checked against its
+#   SHA256SUMS.
+# - It packs one .vsix per system (vscode/package-all.sh) and publishes them.
+# - It makes a release here with the same tag and the packages, which marks the
+#   release of hkl as done.
+#
+# Publishing uses the Marketplace's trusted publishing. The publisher
+# HyperKeplerLanguage trusts this file (publish.yml) of this repository. The job
+# proves which workflow it is with GitHub's OIDC token (`id-token: write`), which
+# `vsce publish --oidc` exchanges for a credential of a few minutes. There is no
+# secret. Rename this file and publishing stops until the publisher's policy names
+# the new file.
+#
+# Pre-releases of hkl are not published. The Marketplace takes only
+# major.minor.patch, and takes each version once. So v0.4.0-rc1 published as 0.4.0
+# would keep v0.4.0 itself out.
+#
+# Run by hand, it takes a tag (a release of hkl) and publishes that release. Another
+# repository can ask for a release with a `repository_dispatch` of type `release`
+# and `{"tag": "v0.3.0"}` as its payload, given a token that may do so.
+
+name: publish
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release of hkl to publish, such as v0.3.0. Empty: the newest that is not a pre-release.'
+        required: false
+        default: ''
+  repository_dispatch:
+    types: [release]
+
+permissions:
+  contents: read
+
+# One at a time: two runs must not publish the same release.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  HKL_REPO: Hyper-Kepler-Language/hkl
+
+jobs:
+  # Which release of hkl, and whether it is published already.
+  find:
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.find.outputs.publish }}
+      tag: ${{ steps.find.outputs.tag }}
+      version: ${{ steps.find.outputs.version }}
+      commit: ${{ steps.find.outputs.commit }}
+    steps:
+      - name: The release
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ github.event.inputs.tag || github.event.client_payload.tag || '' }}
+        run: |
+          set -eu
+          # Nothing to do: said in the summary of the run.
+          done_already() {
+            echo "::notice title=Nothing to publish::$1"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          # A release that cannot be published: an error when it was asked for, a
+          # warning when the hourly run found it.
+          cannot() {
+            if [ -n "$ASKED" ]; then
+              echo "::error title=Cannot publish::$1"
+              exit 1
+            fi
+            echo "::warning title=Cannot publish::$1"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if [ -n "$ASKED" ]; then
+            tag=$ASKED
+            state=$(gh release view "$tag" -R "$HKL_REPO" --json isPrerelease,isDraft --jq 'if .isDraft then "draft" elif .isPrerelease then "pre-release" else "release" end') \
+              || cannot "hkl has no release $tag"
+            [ "$state" = release ] || cannot "$tag of hkl is a $state: only releases are published"
+          else
+            tag=$(gh release list -R "$HKL_REPO" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+            [ -n "$tag" ] || done_already "hkl has no release yet"
+          fi
+
+          version=${tag#v}
+          if [ "v$version" != "$tag" ] || ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            cannot "$tag is not vMAJOR.MINOR.PATCH, the only versions the Marketplace takes"
+          fi
+
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then
+            done_already "$tag is published: this repository has the tag $tag"
+          fi
+
+          # The commit of hkl-lsp that the release of hkl has in lsp/.
+          commit=$(gh api "repos/$HKL_REPO/contents/lsp?ref=$tag" \
+            --jq 'if type == "object" and .type == "submodule" and (.submodule_git_url | test("hkl-lsp")) then .sha else "" end')
+          [ -n "$commit" ] || cannot "in $tag of hkl, lsp/ is not the submodule hkl-lsp"
+          gh api "repos/$GITHUB_REPOSITORY/contents/vscode/package-all.sh?ref=$commit" > /dev/null 2>&1 \
+            || cannot "$tag of hkl pins the commit $commit of hkl-lsp, which is not here or cannot pack the extension (no vscode/package-all.sh)"
+
+          echo "hkl $tag: the extension $version from hkl-lsp $commit"
+          {
+            echo "publish=true"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: find
+    if: needs.find.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      # The tag and the release here.
+      contents: write
+      # The OIDC token that trusted publishing exchanges.
+      id-token: write
+    env:
+      TAG: ${{ needs.find.outputs.tag }}
+      VERSION: ${{ needs.find.outputs.version }}
+      COMMIT: ${{ needs.find.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.find.outputs.commit }}
+
+      # vsce 4 needs node 22.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+
+      - name: Archives of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p dist
+          cd dist
+          archives="hkl-windows-x64.zip hkl-windows-arm64.zip hkl-linux-x64.tar.gz hkl-linux-arm64.tar.gz hkl-macos-x64.tar.gz hkl-macos-arm64.tar.gz"
+          set -- -p SHA256SUMS
+          for archive in $archives; do
+            set -- "$@" -p "$archive"
+          done
+          gh release download "$TAG" -R "$HKL_REPO" "$@"
+          # Each archive must be in SHA256SUMS, and match it.
+          : > sums
+          for archive in $archives; do
+            grep -E "^[0-9a-f]{64} [ *]$archive\$" SHA256SUMS >> sums \
+              || { echo "SHA256SUMS of $TAG has no line for $archive" >&2; exit 1; }
+          done
+          sha256sum -c sums
+
+      - name: Tests
+        working-directory: vscode
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      - name: Packages
+        run: sh vscode/package-all.sh "$VERSION" dist vsix
+
+      - name: Publish to the Visual Studio Marketplace
+        working-directory: vscode
+        # A run that stopped half-way leaves some packages published: they are
+        # skipped the next time.
+        run: npx vsce publish --oidc --skip-duplicate --packagePath ../vsix/*.vsix
+
+      # The tag marks the release of hkl as published; the packages are there too.
+      - name: Release here
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" vsix/*.vsix --target "$COMMIT" --title "hkl extension $VERSION" \
+            --notes "The VS Code extension of hkl $TAG (https://github.com/$HKL_REPO/releases/tag/$TAG), with its compiler and language server for each system. On the Visual Studio Marketplace as HyperKeplerLanguage.hkl."

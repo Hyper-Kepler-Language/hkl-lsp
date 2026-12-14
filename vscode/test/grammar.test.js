@@ -172,8 +172,14 @@ async function main() {
     assert.deepStrictEqual(next.tokens[0].scopes, ['source.hkl', 'support.type.primitive.hkl']);
 
     // The examples of the compiler tokenize without any text left unrecognised as a name.
+    // They are there when this is `lsp/` inside the hkl repository, not in a clone of
+    // hkl-lsp by itself.
     const examples = path.join(__dirname, '..', '..', '..', 'examples');
-    for (const file of fs.readdirSync(examples).filter((name) => name.endsWith('.hkl'))) {
+    const exampleFiles = fs.existsSync(examples) ? fs.readdirSync(examples).filter((name) => name.endsWith('.hkl')) : [];
+    if (exampleFiles.length === 0) {
+        console.log(`grammar: no examples in ${examples}, so they are not tokenized`);
+    }
+    for (const file of exampleFiles) {
         let stack = textmate.INITIAL;
         for (const line of fs.readFileSync(path.join(examples, file), 'utf8').split(/\r?\n/)) {
             const result = grammar.tokenizeLine(line, stack);

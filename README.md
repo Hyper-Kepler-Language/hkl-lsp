@@ -1,3 +1,5 @@
+<img src="vscode/images/hkl.svg" alt="hkl" width="96">
+
 # hkl language server
 
 Editor support for hkl: errors and warnings while you type, syntax highlighting, types

@@ -1,11 +1,33 @@
 {
-  "name": "hkl-vscode",
+  "name": "hkl",
   "displayName": "hkl",
-  "description": "hkl language support: syntax highlighting, live type checking through the hkl language server, and build, run and debug",
+  "description": "The hkl language: highlighting, errors while you type from the hkl language server, and build, run and debug. Comes with the compiler.",
   "version": "0.3.0",
-  "publisher": "hkl",
-  "private": true,
-  "license": "UNLICENSED",
+  "publisher": "HyperKeplerLanguage",
+  "icon": "images/hkl.png",
+  "galleryBanner": {
+    "color": "#ffffff",
+    "theme": "light"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hyper-Kepler-Language/hkl-lsp.git",
+    "directory": "vscode"
+  },
+  "homepage": "https://github.com/Hyper-Kepler-Language/hkl",
+  "bugs": {
+    "url": "https://github.com/Hyper-Kepler-Language/hkl-lsp/issues"
+  },
+  "keywords": [
+    "hkl",
+    "language server",
+    "lsp",
+    "compiler",
+    "systems programming",
+    "native",
+    "llvm"
+  ],
   "engines": {
     "vscode": "^1.82.0"
   },
@@ -24,6 +46,10 @@
         "extensions": [
           ".hkl"
         ],
+        "icon": {
+          "light": "./images/hkl.svg",
+          "dark": "./images/hkl-dark.svg"
+        },
         "configuration": "./language-configuration.json"
       }
     ],
@@ -239,13 +265,14 @@
   "scripts": {
     "test": "node test/grammar.test.js && node test/runconfig.test.js",
     "build": "esbuild extension.js --bundle --platform=node --target=node18 --external:vscode --outfile=dist/extension.js",
-    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o hkl-vscode.vsix"
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies -o hkl-vscode.vsix"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
-    "@vscode/vsce": "^3.2.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.24.0",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.1.0"

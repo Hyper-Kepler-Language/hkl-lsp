@@ -11,8 +11,7 @@ const path = require('path');
 const vscode = require('vscode');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 const run = require('./run');
-
-const EXE = process.platform === 'win32' ? 'hkl-lsp.exe' : 'hkl-lsp';
+const { SERVER: EXE, bundledPrograms, makeRunnable } = require('./runconfig');
 
 /** @type {LanguageClient | undefined} */
 let client;
@@ -97,6 +96,8 @@ async function stop() {
 }
 
 async function activate(context) {
+    // Before the server starts or the compiler is used.
+    makeRunnable(bundledPrograms(context.extensionPath));
     run.register(context);
     context.subscriptions.push(
         vscode.commands.registerCommand('hkl.restartServer', async () => {

@@ -3,6 +3,8 @@ test/**
 extension.js
 run.js
 runconfig.js
+package-target.js
+package-all.sh
 *.vsix
 .vscodeignore
 package-lock.json

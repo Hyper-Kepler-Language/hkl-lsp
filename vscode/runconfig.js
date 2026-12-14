@@ -1,11 +1,44 @@
-// The parts of building and running that need no editor: where the compiler is looked
-// for, what it is called with, where the program goes, and which debugger takes over.
+// The parts of building and running that need no editor: the programs that come with
+// the extension, where the compiler is looked for, what it is called with, where the
+// program goes, and which debugger takes over.
 // Kept apart from `run.js` so that they can be tested with plain node.
 
+const fs = require('fs');
 const path = require('path');
 
 const WINDOWS = process.platform === 'win32';
 const COMPILER = WINDOWS ? 'hklc.exe' : 'hklc';
+const SERVER = WINDOWS ? 'hkl-lsp.exe' : 'hkl-lsp';
+
+/** The programs that come with the extension, in its `server` folder. */
+function bundledPrograms(extensionPath) {
+    return [path.join(extensionPath, 'server', SERVER), path.join(extensionPath, 'server', COMPILER)];
+}
+
+/**
+ * Makes sure each of `files` may be run. A `.vsix` is a zip, and unpacking it may lose
+ * that a file is a program: on Linux and macOS the file is then marked so (0o755).
+ * A file that is not there is left alone. Windows has no such mark.
+ */
+function makeRunnable(files, platform = process.platform) {
+    if (platform === 'win32') {
+        return;
+    }
+    for (const file of files) {
+        try {
+            fs.accessSync(file, fs.constants.X_OK);
+        } catch (error) {
+            if (error.code === 'ENOENT') {
+                continue;
+            }
+            try {
+                fs.chmodSync(file, 0o755);
+            } catch (chmodError) {
+                console.warn(`hkl: cannot make ${file} runnable: ${chmodError}`);
+            }
+        }
+    }
+}
 
 /**
  * The places the compiler may be, best first: the one that comes with the extension,
@@ -63,4 +96,4 @@ function nativeDebugConfig(installed, launch, platform = process.platform) {
     return installed.codelldb ? lldb() : installed.cpptools ? cpp() : undefined;
 }
 
-module.exports = { COMPILER, compilerCandidates, outputFor, buildArgs, nativeDebugConfig };
+module.exports = { COMPILER, SERVER, bundledPrograms, makeRunnable, compilerCandidates, outputFor, buildArgs, nativeDebugConfig };

@@ -1,5 +1,6 @@
 [package]
 name = "hkl_lsp"
+icon = "../../icon/hkl.ico"
 
 [dependencies]
 hklc = "../../src"

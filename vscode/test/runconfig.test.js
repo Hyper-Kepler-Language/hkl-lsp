@@ -1,8 +1,10 @@
 // Tests for the parts of build/run/debug that need no editor.
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { compilerCandidates, outputFor, buildArgs, nativeDebugConfig } = require('../runconfig');
+const { bundledPrograms, makeRunnable, compilerCandidates, outputFor, buildArgs, nativeDebugConfig } = require('../runconfig');
 
 const exeSuffix = process.platform === 'win32' ? '.exe' : '';
 const file = path.join('work', 'app', 'main.hkl');
@@ -30,5 +32,22 @@ const gdb = nativeDebugConfig({ cpptools: true, codelldb: false }, launch, 'linu
 assert.deepStrictEqual([gdb.type, gdb.MIMode, gdb.program, gdb.args, gdb.cwd], ['cppdbg', 'gdb', 'main.exe', ['a'], 'dir']);
 assert.strictEqual(nativeDebugConfig({ cpptools: true, codelldb: false }, launch, 'darwin').MIMode, 'lldb');
 assert.strictEqual(nativeDebugConfig({ cpptools: false, codelldb: false }, launch, 'win32'), undefined);
+
+// The programs in the extension's `server` folder are marked runnable when unpacking
+// lost that; a program that is not there is no error.
+const programs = bundledPrograms(path.join('ext'));
+assert.deepStrictEqual(programs, [path.join('ext', 'server', `hkl-lsp${exeSuffix}`), path.join('ext', 'server', `hklc${exeSuffix}`)]);
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'hkl-runnable-'));
+try {
+    const program = path.join(scratch, 'hklc');
+    fs.writeFileSync(program, '');
+    fs.chmodSync(program, 0o644);
+    makeRunnable([program, path.join(scratch, 'missing')]);
+    if (process.platform !== 'win32') {
+        assert.strictEqual(fs.statSync(program).mode & 0o777, 0o755);
+    }
+} finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+}
 
 console.log('runconfig tests passed');
