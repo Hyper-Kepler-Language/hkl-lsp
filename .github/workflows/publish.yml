@@ -228,10 +228,14 @@ jobs:
           exit 1
 
       # The tag marks the release of hkl as published; the packages are there too.
+      # It is put on the commit this workflow runs from, not on the one the extension
+      # was built from: GitHub lets this job's token make a tag only where the
+      # workflows are the ones of the default branch. The notes name the commit the
+      # extension was built from.
       - name: Release here
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$TAG" vsix/*.vsix --target "$COMMIT" --title "hkl extension $VERSION" \
-            --notes "The VS Code extension of hkl $TAG (https://github.com/$HKL_REPO/releases/tag/$TAG), with its compiler and language server for each system. On the Visual Studio Marketplace as HyperKeplerLanguage.hkl."
+          gh release create "$TAG" vsix/*.vsix --target "$GITHUB_SHA" --title "hkl extension $VERSION" \
+            --notes "The VS Code extension of hkl $TAG (https://github.com/$HKL_REPO/releases/tag/$TAG), with its compiler and language server for each system, built from commit $COMMIT of this repository. On the Visual Studio Marketplace as HyperKeplerLanguage.hkl."
