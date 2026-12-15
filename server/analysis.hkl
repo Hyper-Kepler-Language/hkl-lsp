@@ -831,6 +831,8 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             // Borrows are only checked once every type is right.
             if lsp_only_warnings(ref result.diags) {
                 lsp_add_diags(borrow diags, check_borrows(ref module, borrow result.info, ref resolved.block_modes));
+                // What tasks get to through function values, interfaces and `drop`.
+                lsp_add_diags(borrow diags, check_tasks(ref module, ref result.info, ref resolved.block_modes, borrow result.tasks));
             }
             lsp_add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));
             relocate(ref module, borrow diags);
