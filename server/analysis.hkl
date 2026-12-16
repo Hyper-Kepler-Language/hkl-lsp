@@ -62,7 +62,9 @@ public type LspSymbol {
 // A file of the program other than the document and the built-in declarations: a module the
 // document imports, directly or through another import.
 public type LspImported {
-    // `none` for a module of the standard library, which is part of the compiler.
+    // `none` for a module of the standard library, which is part of the compiler. When
+    // the document is itself a file of the standard library, the other modules of the
+    // standard library are read from its directory, and have their path.
     public String? path;
     // How messages name the file: `geometry/shapes.hkl`, `std/text.hkl`.
     public String name;
@@ -419,7 +421,10 @@ private type LspWanted {
 // Finds the module that `import a::b::c;` names, for a file of `package`, and puts it
 // in `found`. Gives what is wrong if there is no such module, and an empty text
 // otherwise. The rules are those of `find_module` in the compiler's driver.
-private String lsp_find_module(ref List<String> segments, copy int package, borrow List<LspPackage> packages, ref PackageGraph graph, ref LspOpenFiles open, borrow LspPending found) {
+//
+// The standard library is the compiler's own, or, when the document is a file of the
+// standard library, the files of the directory it is in: `std_dir`.
+private String lsp_find_module(ref List<String> segments, copy int package, borrow List<LspPackage> packages, ref PackageGraph graph, ref LspOpenFiles open, ref str std_dir, borrow LspPending found) {
     mut String written = new String("");
     for (int i in 0..(ref segments).len()) {
         if i > 0 {
@@ -440,8 +445,13 @@ private String lsp_find_module(ref List<String> segments, copy int package, borr
             if (ref wanted).equals(std_name(copy i)) {
                 found.key = format "std:{wanted}";
                 found.name = format "std/{wanted}.hkl";
-                found.path = new String(ref wanted);
-                found.embedded = true;
+                if (ref std_dir).len() > 0 {
+                    found.path = lsp_join(ref std_dir, ref format "{wanted}.hkl");
+                    found.embedded = false;
+                } else {
+                    found.path = new String(ref wanted);
+                    found.embedded = true;
+                }
                 found.package = -1;
                 return new String("");
             }
@@ -573,11 +583,22 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
     String main_name = if has_path { new String(ref path); } else { new String("this file"); };
     mut List<LspLoadedFile> program = new List<LspLoadedFile>();
     (borrow program).push(new LspLoadedFile(new String(ref main_name), 0, new String(ref src), false, new Span(0, 0)));
+    // A file of the standard library, such as `memory.hkl` of a checkout of
+    // hkl-stdlib, is checked as the compiler checks it: as the module of the standard
+    // library it is, among the other files of its directory, so that what they declare
+    // for the whole library is in reach. `std_dir_of` of the compiler says which files
+    // those are.
+    mut String std_dir = new String("");
+    if has_path {
+        std_dir = std_dir_of(ref file_path);
+    }
+    bool in_std = (ref std_dir).len() > 0;
 
-    // `embed` looks for its files beside the file it is in.
+    // `embed` looks for its files beside the file it is in. The standard library has
+    // no such place.
     mut List<Item> items = new List<Item>();
     mut List<Diag> syntax = new List<Diag>();
-    parse_in(ref src, 0, ref lsp_parent(ref file_path), copy has_path, borrow items, borrow syntax);
+    parse_in(ref src, 0, ref lsp_parent(ref file_path), has_path && !in_std, borrow items, borrow syntax);
     if (ref syntax).len() > 0 {
         // As the Rust parser did, only the first syntax error is shown.
         (borrow out.problems).push(lsp_problem(ref program, ref syntax[0]));
@@ -598,13 +619,14 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             default => {}
         }
     }
-    // A document that was never saved has no package: it can import `std` only.
+    // A document that was never saved has no package: it can import `std` only. Nor
+    // has a file of the standard library.
     mut List<LspPackage> packages = new List<LspPackage>();
     // The packages of the program as the compiler finds them, those taken with git
     // from `hkl.lock` and the compiler's cache only: the server starts no git and
     // writes no lock, while the user types.
     mut PackageGraph graph = new PackageGraph(new List<PackageNode>(), new List<String>(), new List<String>(), new List<String>(), new List<String>());
-    if has_path {
+    if has_path && !in_std {
         String root = lsp_package_root(ref file_path, ref written, ref open);
         graph = package_graph(ref root, Fetching::Offline, ref new List<String>());
         (borrow packages).push(lsp_open_package(move root, ref graph));
@@ -619,7 +641,10 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
     (borrow names).push(new String(ref main_name));
     // The key of every file that was read, with its index.
     mut Map<String, int> indices = new Map<String, int>();
-    if has_path {
+    if in_std {
+        // The key the modules that import it name it by.
+        (borrow indices).insert(std_key(ref file_path), 0);
+    } else if has_path {
         (borrow indices).insert(path_key(ref file_path), 0);
     } else {
         (borrow indices).insert(new String("main"), 0);
@@ -628,10 +653,19 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
     mut List<List<LspWanted>> wanted = new List<List<LspWanted>>();
     // Modules still to read.
     mut List<LspQueued> queue = new List<LspQueued>();
-    LspPending builtin = new LspPending(new String(lsp_builtin_key), new String("std/builtin.hkl"), new String("builtin"), true, -1);
+    mut LspPending builtin = new LspPending(new String(lsp_builtin_key), new String("std/builtin.hkl"), new String("builtin"), true, -1);
+    if in_std {
+        builtin.path = lsp_join(ref std_dir, "builtin.hkl");
+        builtin.embedded = false;
+    }
     (borrow queue).push(new LspQueued(move builtin, new Span(0, 0), false, new Span(0, 0), false));
 
+    // The package of the file being read: the document's is the first, and the
+    // standard library is -1.
     mut int package = 0;
+    if in_std {
+        package = -1;
+    }
     mut bool has_via = false;
     mut Span via = new Span(0, 0);
     while true {
@@ -645,7 +679,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             switch by item.kind {
                 ItemKind::Import decl => {
                     mut LspPending found = new LspPending(new String(""), new String(""), new String(""), false, -1);
-                    String wrong = lsp_find_module(ref decl.path, copy package, borrow packages, ref graph, ref open, borrow found);
+                    String wrong = lsp_find_module(ref decl.path, copy package, borrow packages, ref graph, ref open, ref std_dir, borrow found);
                     if (ref wrong).len() > 0 {
                         (borrow errors).push(problem(ref wrong, copy item.span));
                     } else {

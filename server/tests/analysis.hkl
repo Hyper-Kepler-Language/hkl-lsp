@@ -757,6 +757,141 @@ private void every_example_checks_like_the_compiler_says(borrow Tally t) {
     expect(borrow t, count >= 12, "examples: at least 12 files");
 }
 
+// Every file of the standard library in `std/`, as pairs of a name below `dir` and
+// the text, for `tree_new`.
+private List<String> std_files(ref str dir) {
+    mut List<String> files = new List<String>();
+    mut List<String> names = new List<String>();
+    (borrow names).push(new String("builtin"));
+    mut int i = 0;
+    while (ref std_name(copy i)).len() > 0 {
+        (borrow names).push(new String(std_name(copy i)));
+        i += 1;
+    }
+    for (int k in 0..(ref names).len()) {
+        ref String name = ref names[k];
+        mut String text = new String("");
+        switch by read_file(ref format "std/{name}.hkl") {
+            ok found => { text = move found; }
+            error => { println(ref format "cannot read std/{name}.hkl"); }
+        }
+        (borrow files).push(format "{dir}/{name}.hkl");
+        (borrow files).push(move text);
+    }
+    return files;
+}
+
+// The problems of the file `path`, opened in the editor as it is on disk.
+private LspAnalysis opened(ref str path) {
+    mut String text = new String("");
+    switch by read_file(ref path) {
+        ok found => { text = move found; }
+        error => { println(ref format "cannot read {path}"); }
+    }
+    LspOpenFiles open = new Map<String, String>();
+    return lsp_analyze(ref text, ref path, ref open);
+}
+
+// Whether a problem says that something belongs to another package.
+private bool foreign(ref LspAnalysis a) {
+    for (int i in 0..(ref a.problems).len()) {
+        if contains(ref a.problems[i].message, "belongs to another package") {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A file of the standard library opened in the editor is checked as part of the
+// standard library: what its files declare for the whole library, without `public`,
+// such as `hkl_size_add` of `builtin.hkl`, is in reach.
+private void a_file_of_the_standard_library_is_checked_as_one(borrow Tally t) {
+    LspAnalysis memory = opened("std/memory.hkl");
+    show(ref memory);
+    expect(borrow t, no_problems(ref memory), "std file: memory.hkl has no problems");
+    // The modules it imports are those beside it, not the compiler's.
+    mut bool beside = (ref memory.imports).len() > 0;
+    for (int i in 0..(ref memory.imports).len()) {
+        switch by memory.imports[i].path {
+            some path => {
+                if !starts_with(ref path, "std/") {
+                    beside = false;
+                }
+            }
+            none => { beside = false; }
+        }
+    }
+    expect(borrow t, copy beside, "std file: its imports are read from its directory");
+    LspAnalysis builtin = opened("std/builtin.hkl");
+    show(ref builtin);
+    expect(borrow t, no_problems(ref builtin), "std file: builtin.hkl has no problems");
+    // Every other file of the standard library too.
+    mut int i = 0;
+    while (ref std_name(copy i)).len() > 0 {
+        str name = std_name(copy i);
+        LspAnalysis a = opened(ref format "std/{name}.hkl");
+        if !no_problems(ref a) {
+            show(ref a);
+        }
+        expect(borrow t, no_problems(ref a), ref format "std file: {name}.hkl has no problems");
+        i += 1;
+    }
+
+    // A copy of the standard library with a mistake in `memory.hkl`: the mistake is
+    // shown, and the use of `hkl_size_add` beside it is not.
+    mut List<String> files = std_files("lib");
+    for (int k in 0..(ref files).len()) {
+        if ends_with(ref files[k], "/memory.hkl") {
+            (borrow files[k + 1]).push_str("\nprivate int sized(copy int a) {\n    return hkl_size_add(copy a, 1);\n}\n\nprivate int broken() {\n    return true;\n}\n");
+        }
+    }
+    Tree tree = tree_new("stdcopy", ref files);
+    LspAnalysis broken = tree_check(ref tree, "lib/memory.hkl");
+    show(ref broken);
+    expect(borrow t, (ref broken.problems).len() == 1, "std copy: one problem");
+    if (ref broken.problems).len() == 1 {
+        String text = opened_text(ref tree_path(ref tree, "lib/memory.hkl"));
+        ref LspProblem p = ref broken.problems[0];
+        expect(borrow t, !p.warning && p.start >= rfind(ref text, "return true") && p.end <= (ref text).len(), "std copy: the problem is the mistake");
+    }
+    expect(borrow t, !foreign(ref broken), "std copy: hkl_size_add is in reach");
+    // `builtin.hkl` of the copy is checked as the copy has it.
+    LspAnalysis copied_builtin = tree_check(ref tree, "lib/builtin.hkl");
+    show(ref copied_builtin);
+    expect(borrow t, no_problems(ref copied_builtin), "std copy: builtin.hkl has no problems");
+    tree_drop(ref tree);
+}
+
+private String opened_text(ref str path) {
+    switch by read_file(ref path) {
+        ok found => { return found; }
+        error => {}
+    }
+    return new String("");
+}
+
+// A file of a program named like a module of the standard library stays the
+// program's, even beside a `builtin.hkl`: what the standard library keeps to itself
+// stays out of reach.
+private void a_file_named_like_a_module_of_the_standard_library_is_the_programs(borrow Tally t) {
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("app/memory.hkl"));
+    (borrow files).push(new String("public int doubled(copy int n) {\n    return hkl_size_add(copy n, copy n);\n}\n"));
+    (borrow files).push(new String("app/builtin.hkl"));
+    (borrow files).push(new String("public int one() {\n    return 1;\n}\n"));
+    (borrow files).push(new String("app/main.hkl"));
+    (borrow files).push(new String("import memory;\nimport builtin;\n\nint main() {\n    return doubled(one());\n}\n"));
+    Tree tree = tree_new("stdname", ref files);
+    LspAnalysis a = tree_check(ref tree, "app/memory.hkl");
+    show(ref a);
+    expect(borrow t, (ref a.problems).len() == 1 && foreign(ref a), "program memory.hkl: hkl_size_add is out of reach");
+    // The program's own `memory` and `builtin` are imported as its modules.
+    LspAnalysis b = tree_check(ref tree, "app/main.hkl");
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "program memory.hkl: main sees the one problem at its import");
+    tree_drop(ref tree);
+}
+
 private void an_unknown_name_is_reported(borrow Tally t) {
     LspAnalysis a = alone("int main() {\n    return missing;\n}\n");
     show(ref a);
@@ -809,6 +944,10 @@ int main() {
     files_that_import_each_other_are_read_once(borrow t);
     println("an_unknown_name_is_reported");
     an_unknown_name_is_reported(borrow t);
+    println("a_file_of_the_standard_library_is_checked_as_one");
+    a_file_of_the_standard_library_is_checked_as_one(borrow t);
+    println("a_file_named_like_a_module_of_the_standard_library_is_the_programs");
+    a_file_named_like_a_module_of_the_standard_library_is_the_programs(borrow t);
     if slow {
         println("every_example_checks_like_the_compiler_says");
         every_example_checks_like_the_compiler_says(borrow t);
