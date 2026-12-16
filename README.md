@@ -109,6 +109,11 @@ Limits, so nothing surprises:
   be looking at a module deeper in the tree (`geometry/solids.hkl` importing
   `counter`), takes the nearest directory above the file in which all its imports exist.
 - `hkl.toml` is read from disk: save it for a new dependency to count.
+- Where a module has a file for each target (`raw.windows-x64.hkl`,
+  `raw.linux-x64.hkl`), an import takes the one for the machine the server runs on, as
+  the compiler does without `--target`. The files for other targets are checked only
+  when one of them is the open file, and then as the main file of a program; to check
+  a program for another target, run `hklc check --target ...`.
 - An error inside an imported file is shown at the `import` that brings the file in,
   with the file and line in the message. Open that file to see it in place.
 - A file that is not open is read from disk when something is checked. A change made

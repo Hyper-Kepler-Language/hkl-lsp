@@ -892,6 +892,52 @@ private void a_file_named_like_a_module_of_the_standard_library_is_the_programs(
     tree_drop(ref tree);
 }
 
+private void a_module_has_a_file_for_each_target(borrow Tally t) {
+    // `import raw;` takes the file for the machine the server runs on, as the compiler
+    // does without `--target`; `raw.hkl` is not taken and would not be accepted.
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("main.hkl"));
+    (borrow files).push(new String("import raw;\n\nint main() {\n    return if raw::fits() { 0; } else { 1; };\n}\n"));
+    (borrow files).push(new String("raw.hkl"));
+    (borrow files).push(new String("public bool fits() {\n    return 2;\n}\n"));
+    str[] systems = ["windows", "linux", "macos"];
+    str[] conditions = ["on_windows()", "!on_windows() && !on_macos()", "on_macos()"];
+    str[] processors = ["x64", "arm64"];
+    for (int s in 0..3) {
+        for (int p in 0..2) {
+            str system = copy systems[s];
+            str processor = copy processors[p];
+            str condition = copy conditions[s];
+            (borrow files).push(format "raw.{system}-{processor}.hkl");
+            (borrow files).push(format "public bool fits() {{\n    return {condition};\n}}\n");
+        }
+    }
+    (borrow files).push(new String("other.hkl"));
+    (borrow files).push(new String("public int other() {\n    return 0;\n}\n"));
+    (borrow files).push(new String("other.freebsd.hkl"));
+    (borrow files).push(new String("public int other() {\n    return 1;\n}\n"));
+    Tree tree = tree_new("targets", ref files);
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "targets: no problems");
+    if (ref a.imports).len() == 1 {
+        ref String name = ref a.imports[0].name;
+        expect(borrow t, starts_with(ref name, "raw.") && (ends_with(ref name, "-x64.hkl") || ends_with(ref name, "-arm64.hkl")), "targets: the file for this machine");
+    } else {
+        expect(borrow t, false, "targets: one import");
+    }
+    // A file whose name names no target is an error at the import.
+    str main = "import other;\n\nint main() {\n    return other();\n}\n";
+    LspOpenFiles open = new Map<String, String>();
+    LspAnalysis b = lsp_analyze(ref main, ref tree_path(ref tree, "main.hkl"), ref open);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "targets: one problem for other.freebsd.hkl");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, starts_with(ref b.problems[0].message, "`other.freebsd.hkl` names no target that hkl knows"), "targets: the message names the file");
+    }
+    tree_drop(ref tree);
+}
+
 private void an_unknown_name_is_reported(borrow Tally t) {
     LspAnalysis a = alone("int main() {\n    return missing;\n}\n");
     show(ref a);
@@ -942,6 +988,8 @@ int main() {
     a_package_taken_with_git_is_read_from_the_cache(borrow t);
     println("files_that_import_each_other_are_read_once");
     files_that_import_each_other_are_read_once(borrow t);
+    println("a_module_has_a_file_for_each_target");
+    a_module_has_a_file_for_each_target(borrow t);
     println("an_unknown_name_is_reported");
     an_unknown_name_is_reported(borrow t);
     println("a_file_of_the_standard_library_is_checked_as_one");
