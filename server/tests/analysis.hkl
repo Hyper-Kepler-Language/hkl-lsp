@@ -956,6 +956,29 @@ private void a_branch_of_when_not_taken_is_not_checked(borrow Tally t) {
     expect(borrow t, (ref broken.problems).len() >= 1, "when: a syntax error in a branch not taken is reported");
 }
 
+// A constant that a `compile` function works out is worked out here too: a program
+// with one has no problems, a `panic` in it is shown where it stops, and what a
+// `compile` function may not do is shown where it does it.
+private void compile_functions_are_run(borrow Tally t) {
+    LspAnalysis a = alone("compile int fib(copy int n) {\n    if n < 2 {\n        return n;\n    }\n    return fib(n - 1) + fib(n - 2);\n}\n\nconst int big = fib(15);\n\nint main() {\n    int[big] numbers = [0; big];\n    return big - 610;\n}\n");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "compile: no problems");
+    str stops = "compile int checked(copy int n) {\n    if n > 3 {\n        panic(\"too large\");\n    }\n    return n;\n}\n\nconst int wrong = checked(9);\n\nint main() {\n    return wrong;\n}\n";
+    LspAnalysis b = alone(ref stops);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "compile: one problem for the panic");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, b.problems[0].start == lfind(ref stops, "panic(") && ends_with(ref b.problems[0].message, "`checked` stopped: too large"), "compile: the panic is shown where it is");
+    }
+    str prints = "import std::io;\n\ncompile int prints() {\n    println(\"no\");\n    return 1;\n}\n\nint main() {\n    return prints();\n}\n";
+    LspAnalysis c = alone(ref prints);
+    show(ref c);
+    expect(borrow t, (ref c.problems).len() == 1, "compile: one problem for printing");
+    if (ref c.problems).len() == 1 {
+        expect(borrow t, c.problems[0].start == lfind(ref prints, "println(") && starts_with(ref c.problems[0].message, "`prints` is a `compile` function and may not reach outside the compiler"), "compile: printing is shown where it is");
+    }
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
     List<String> wanted = args();
@@ -1006,6 +1029,8 @@ int main() {
     an_unknown_name_is_reported(borrow t);
     println("a_branch_of_when_not_taken_is_not_checked");
     a_branch_of_when_not_taken_is_not_checked(borrow t);
+    println("compile_functions_are_run");
+    compile_functions_are_run(borrow t);
     println("a_file_of_the_standard_library_is_checked_as_one");
     a_file_of_the_standard_library_is_checked_as_one(borrow t);
     println("a_file_named_like_a_module_of_the_standard_library_is_the_programs");

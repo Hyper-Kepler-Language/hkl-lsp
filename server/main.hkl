@@ -658,6 +658,7 @@ private str lsp_keyword_note(copy Kw kw) {
         Kw::When => "`when windows { ... } else { ... }`: declarations, fields, functions of C or a type for some targets only, chosen when the program is compiled. The words are `windows`, `linux`, `macos`, `x64` and `arm64`, with `and`, `or`, `not`. A branch not taken is not checked here: `hklc check --all-targets` checks them all.",
         Kw::Annotation => "`annotation json(str name = \"\") on type, field;` declares an annotation: data written `@json(name = \"port\")` on a variable, a field, a type or a function, which `auto` methods read. It changes nothing about what the program does.",
         Kw::Has => "`field has json`, `type has json`: in an `auto` method, whether the field or the type carries the annotation; `field.json.name` reads a value under `if field has json { ... }`.",
+        Kw::Compile => "`compile int f() { ... }`: a function the compiler can run while it compiles, for the value of a `const`. It is also an ordinary function. It may not use `unsafe`, C, tasks or the system.",
         default => "",
     };
 }
@@ -833,6 +834,7 @@ private List<Kw> lsp_keywords() {
     (borrow out).push(Kw::When);
     (borrow out).push(Kw::Annotation);
     (borrow out).push(Kw::Has);
+    (borrow out).push(Kw::Compile);
     return out;
 }
 
