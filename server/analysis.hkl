@@ -1035,6 +1035,9 @@ private List<LspSymbol> lsp_symbols(ref List<Item> items, ref str src) {
                 ref String abi = ref block.abi;
                 (borrow out).push(lsp_symbol(format "extern \"{abi}\"", new String(""), lsp_sym_object, copy item.span, lsp_methods(ref block.fns, lsp_sym_function, ref src)));
             }
+            ItemKind::Annotation decl => {
+                (borrow out).push(lsp_symbol(new String(ref decl.name), new String("annotation"), lsp_sym_function, copy item.span, new List<LspSymbol>()));
+            }
             ItemKind::Namespace decl => {
                 (borrow out).push(lsp_symbol(new String(ref decl.name), new String("namespace"), lsp_sym_namespace, copy item.span, lsp_symbols(ref decl.items, ref src)));
             }
