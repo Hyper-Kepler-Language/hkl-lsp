@@ -641,7 +641,7 @@ private str lsp_keyword_note(copy Kw kw) {
         Kw::Stack => "`stack`: guaranteed stack allocation; a compile error if impossible.",
         Kw::Dynamic => "`dynamic<...>`: the compiler generates one specialised copy of the code per enum variant.",
         Kw::Function => "`function<Result(mode Type, ...)>`: a function as a value. There are no closures.",
-        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, `import std::text;` a module of the standard library. A file sees the names of the modules it imports itself that it may use, plainly or as `b::name`: the `public` ones, and those without a word if the module is of its own package.",
+        Kw::Import => "`import a::b;` reads `a/b.hkl` from the root of the package, or the file of `b` for the target where it has one (`a/b.linux-x64.hkl`, then `a/b.linux.hkl`), `import std::text;` a module of the standard library. A file sees the names of the modules it imports itself that it may use, plainly or as `b::name`: the `public` ones, and those without a word if the module is of its own package.",
         Kw::Public => "`public`: visible in every file that imports this one, also in other packages. Without a word, only the files of the same package see it.",
         Kw::Private => "`private`: visible only in this file. Without a word, the files of the same package see it too.",
         Kw::Namespace => "`namespace name { ... }`: declarations written `name::member` outside it. Inside, its own names are written plainly.",

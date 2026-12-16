@@ -27,6 +27,7 @@ import hklc::load;
 import hklc::parser;
 import hklc::resolve;
 import hklc::stdlib;
+import hklc::target;
 import hklc::token;
 import hklc::typeck;
 import hklc::types;
@@ -339,9 +340,9 @@ private LspPackage lsp_open_package(move String root, ref PackageGraph graph) {
     return new LspPackage(move root, move dependencies);
 }
 
-// The path `import a::b;` names below `root`, from segment `from` on. `import dependency;`
-// alone is its `lib.hkl`.
-private String lsp_module_path(ref str root, ref List<String> segments, copy int from) {
+// The path `import a::b;` names below `root`, from segment `from` on, without `.hkl`.
+// `import dependency;` alone is its `lib.hkl`.
+private String lsp_module_base(ref str root, ref List<String> segments, copy int from) {
     mut String path = new String(ref root);
     if from >= (ref segments).len() {
         path = lsp_join(ref path, "lib");
@@ -349,8 +350,24 @@ private String lsp_module_path(ref str root, ref List<String> segments, copy int
     for (int i in from..(ref segments).len()) {
         path = lsp_join(ref path, ref segments[i]);
     }
-    (borrow path).push_str(".hkl");
     return path;
+}
+
+// The file of a module `base` names, as `module_file` of the compiler takes it for
+// the machine the server runs on: `raw.linux-x64.hkl`, `raw.linux.hkl` or `raw.hkl`.
+// Where none of them is on disk, `raw.hkl`, which may be open in the editor and not
+// saved yet.
+private String lsp_module_file(ref str base) {
+    ModuleFile found = module_file(ref base);
+    if (ref found.path).len() > 0 {
+        return new String(ref found.path);
+    }
+    return format "{base}.hkl";
+}
+
+// The file `import a::b;` names below `root`, from segment `from` on.
+private String lsp_module_path(ref str root, ref List<String> segments, copy int from) {
+    return lsp_module_file(ref lsp_module_base(ref root, ref segments, copy from));
 }
 
 // The root of the package the document belongs to.
@@ -500,7 +517,29 @@ private String lsp_find_module(ref List<String> segments, copy int package, borr
         }
         skip = 1;
     }
-    String path = lsp_module_path(ref packages[owner].root, ref segments, copy skip);
+    // The file for the machine the server runs on, as the compiler takes it.
+    String base = lsp_module_base(ref packages[owner].root, ref segments, copy skip);
+    ModuleFile chosen = module_file(ref base);
+    mut String described = format "the module `{written}`";
+    if skip < (ref segments).len() && is_dependency {
+        mut String inside = new String("");
+        for (int i in skip..(ref segments).len()) {
+            if i > skip {
+                (borrow inside).push_str("::");
+            }
+            (borrow inside).push_str(ref segments[i]);
+        }
+        ref String dependency = ref segments[0];
+        described = format "the module `{inside}` of the package `{dependency}`";
+    }
+    String wrong = module_file_problem(ref chosen, ref described);
+    if (ref wrong).len() > 0 {
+        return wrong;
+    }
+    mut String path = new String(ref chosen.path);
+    if (ref path).len() == 0 {
+        path = format "{base}.hkl";
+    }
     // The path as messages show it: below the root of the document's package.
     mut String shown = new String(ref path);
     ref String main_root = ref packages[0].root;
