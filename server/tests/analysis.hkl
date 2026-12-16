@@ -544,6 +544,46 @@ private void packages_and_their_dependencies(borrow Tally t) {
     tree_drop(ref tree);
 }
 
+// A package taken with git is read where the compiler put it: the commit that
+// `hkl.lock` names, checked out in the cache. The server starts no git, so the
+// address is never asked.
+private void a_package_taken_with_git_is_read_from_the_cache(borrow Tally t) {
+    str commit = "0123456789abcdef0123456789abcdef01234567";
+    str address = "https://example.invalid/owner/vec";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("app/hkl.toml"));
+    (borrow files).push(format "[package]\nname = \"app\"\n\n[dependencies]\nvec = {{ git = \"{address}\", version = \"0.1\" }}\n");
+    (borrow files).push(new String("app/hkl.lock"));
+    (borrow files).push(format "[[package]]\ngit = \"{address}\"\nversion = \"0.1.4\"\ncommit = \"{commit}\"\n");
+    (borrow files).push(new String("app/main.hkl"));
+    (borrow files).push(new String("import vec;\n\nint main() {\n    return vec_value();\n}\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/hkl.toml");
+    (borrow files).push(new String("[package]\nname = \"vec\"\nversion = \"0.1.4\"\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/lib.hkl");
+    (borrow files).push(new String("public int vec_value() {\n    return 4;\n}\n"));
+    (borrow files).push(new String("other/hkl.toml"));
+    (borrow files).push(format "[package]\nname = \"other\"\n\n[dependencies]\nvec = {{ git = \"{address}\", version = \"0.1\" }}\n");
+    (borrow files).push(new String("other/main.hkl"));
+    (borrow files).push(new String("import vec;\n\nint main() {\n    return vec_value();\n}\n"));
+    Tree tree = tree_new("git", ref files);
+    String cache = tree_path(ref tree, "cache");
+    unsafe {
+        set_env_var("HKL_CACHE", ref cache);
+    }
+    LspAnalysis a = tree_check(ref tree, "app/main.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "git: no problems");
+    expect(borrow t, (ref a.imports).len() == 1 && ends_with(ref a.imports[0].name, "/vec/lib.hkl"), "git: the package is read from the cache");
+    // Without a lock, the server says what fetches the package.
+    LspAnalysis b = tree_check(ref tree, "other/main.hkl");
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() >= 1 && contains(ref b.problems[0].message, "`hklc check` takes one"), "git: without a lock");
+    unsafe {
+        remove_env_var("HKL_CACHE");
+    }
+    tree_drop(ref tree);
+}
+
 private void files_that_import_each_other_are_read_once(borrow Tally t) {
     str a_src = "import b;\n\npublic int one() {\n    return 1;\n}\n\nint main() {\n    return two();\n}\n";
     str b_src = "import a;\n\npublic int two() {\n    return one() + 1;\n}\n";
@@ -763,6 +803,8 @@ int main() {
     the_standard_library_is_the_compilers(borrow t);
     println("packages_and_their_dependencies");
     packages_and_their_dependencies(borrow t);
+    println("a_package_taken_with_git_is_read_from_the_cache");
+    a_package_taken_with_git_is_read_from_the_cache(borrow t);
     println("files_that_import_each_other_are_read_once");
     files_that_import_each_other_are_read_once(borrow t);
     println("an_unknown_name_is_reported");

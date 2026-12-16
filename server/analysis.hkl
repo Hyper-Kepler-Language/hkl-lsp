@@ -22,6 +22,7 @@ import hklc::borrowck;
 import hklc::codegen;
 import hklc::expand;
 import hklc::link;
+import hklc::packages;
 import hklc::load;
 import hklc::parser;
 import hklc::resolve;
@@ -321,71 +322,18 @@ private LspProblem lsp_problem(ref List<LspLoadedFile> files, ref Diag diag) {
 
 // ----- packages -----
 
-private type LspDependency {
-    String name;
-    String root;
-}
-
 // A package: a directory of modules, and the other packages it may import from.
 private type LspPackage {
     String root;
-    // The packages named under `[dependencies]` in `hkl.toml`, by name.
-    List<LspDependency> dependencies;
+    // The packages named under `[dependencies]` in `hkl.toml`, by name, with their
+    // directories; those taken with git are in the compiler's cache.
+    List<DependencyRoot> dependencies;
 }
 
-// Reads `hkl.toml` the way the compiler's driver does.
-private LspPackage lsp_open_package(move String root) {
-    mut List<LspDependency> dependencies = new List<LspDependency>();
-    mut String manifest_text = new String("");
-    bool found = switch by read_file(ref lsp_join(ref root, lsp_manifest)) {
-        ok text => {
-            (borrow manifest_text).push_str(ref text);
-            true;
-        }
-        error => false,
-    };
-    if found {
-        mut bool in_dependencies = false;
-        List<str> lines = split(ref manifest_text, '\n');
-        for (int i in 0..(ref lines).len()) {
-            List<str> before_comment = split(ref lines[i], '#');
-            str line = trim(ref before_comment[0]);
-            if (ref line).len() > 0 && (ref line).byte(0) == '[' {
-                in_dependencies = line == "[dependencies]";
-                continue;
-            }
-            mut int equals = -1;
-            switch by find(ref line, "=") {
-                some at => { equals = copy at; }
-                none => {}
-            }
-            if equals < 0 {
-                continue;
-            }
-            if !in_dependencies {
-                continue;
-            }
-            str name = trim(line[0..equals]);
-            str value = line[equals + 1..(ref line).len()];
-            // `name = "path"` or `name = { path = "path" }`: the path is the text
-            // between the last pair of quotes.
-            List<str> pieces = split(ref value, '"');
-            if (ref pieces).len() >= 2 {
-                str path = copy pieces[(ref pieces).len() - 2];
-                // A later entry with the same name replaces an earlier one.
-                mut int existing = -1;
-                for (int k in 0..(ref dependencies).len()) {
-                    if (ref dependencies[k].name).equals(ref name) {
-                        existing = copy k;
-                    }
-                }
-                if existing >= 0 {
-                    (borrow dependencies).remove(copy existing);
-                }
-                (borrow dependencies).push(new LspDependency(new String(ref name), lsp_join(ref root, ref path)));
-            }
-        }
-    }
+// A package as `load` of the compiler opens it: with the dependencies that the graph
+// of the program's packages found for it.
+private LspPackage lsp_open_package(move String root, ref PackageGraph graph) {
+    List<DependencyRoot> dependencies = dependencies_of(ref graph, ref root);
     return new LspPackage(move root, move dependencies);
 }
 
@@ -464,12 +412,14 @@ private type LspWanted {
     List<String>? names;
     String key;
     Span span;
+    // `public import`: the files that import this one import that module too.
+    bool passed;
 }
 
 // Finds the module that `import a::b::c;` names, for a file of `package`, and puts it
 // in `found`. Gives what is wrong if there is no such module, and an empty text
 // otherwise. The rules are those of `find_module` in the compiler's driver.
-private String lsp_find_module(ref List<String> segments, copy int package, borrow List<LspPackage> packages, ref LspOpenFiles open, borrow LspPending found) {
+private String lsp_find_module(ref List<String> segments, copy int package, borrow List<LspPackage> packages, ref PackageGraph graph, ref LspOpenFiles open, borrow LspPending found) {
     mut String written = new String("");
     for (int i in 0..(ref segments).len()) {
         if i > 0 {
@@ -535,7 +485,7 @@ private String lsp_find_module(ref List<String> segments, copy int package, borr
             }
         }
         if owner < 0 {
-            (borrow packages).push(lsp_open_package(move dependency_root));
+            (borrow packages).push(lsp_open_package(move dependency_root, ref graph));
             owner = (ref packages).len() - 1;
         }
         skip = 1;
@@ -650,11 +600,20 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
     }
     // A document that was never saved has no package: it can import `std` only.
     mut List<LspPackage> packages = new List<LspPackage>();
+    // The packages of the program as the compiler finds them, those taken with git
+    // from `hkl.lock` and the compiler's cache only: the server starts no git and
+    // writes no lock, while the user types.
+    mut PackageGraph graph = new PackageGraph(new List<PackageNode>(), new List<String>(), new List<String>(), new List<String>(), new List<String>());
     if has_path {
-        (borrow packages).push(lsp_open_package(lsp_package_root(ref file_path, ref written, ref open)));
+        String root = lsp_package_root(ref file_path, ref written, ref open);
+        graph = package_graph(ref root, Fetching::Offline, ref new List<String>());
+        (borrow packages).push(lsp_open_package(move root, ref graph));
     }
 
     mut List<Diag> errors = new List<Diag>();
+    for (int i in 0..(ref graph.errors).len()) {
+        (borrow errors).push(problem(ref graph.errors[i], new Span(0, 0)));
+    }
     mut List<LinkFile> files = new List<LinkFile>();
     mut List<String> names = new List<String>();
     (borrow names).push(new String(ref main_name));
@@ -686,7 +645,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             switch by item.kind {
                 ItemKind::Import decl => {
                     mut LspPending found = new LspPending(new String(""), new String(""), new String(""), false, -1);
-                    String wrong = lsp_find_module(ref decl.path, copy package, borrow packages, ref open, borrow found);
+                    String wrong = lsp_find_module(ref decl.path, copy package, borrow packages, ref graph, ref open, borrow found);
                     if (ref wrong).len() > 0 {
                         (borrow errors).push(problem(ref wrong, copy item.span));
                     } else {
@@ -699,7 +658,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
                                 }
                             }
                         }
-                        (borrow imports).push(new LspWanted(move qualifier, lsp_copy_names(ref decl.names), new String(ref found.key), copy item.span));
+                        (borrow imports).push(new LspWanted(move qualifier, lsp_copy_names(ref decl.names), new String(ref found.key), copy item.span, item.visibility == Visibility::Public));
                         if is_document {
                             (borrow queue).push(new LspQueued(move found, copy item.span, true, copy item.span, true));
                         } else {
@@ -777,7 +736,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
                 for (int n in 0..(ref import_decl.qualifier).len()) {
                     (borrow qualifier).push(new String(ref import_decl.qualifier[n]));
                 }
-                (borrow files[i].imports).push(new LinkImport(move qualifier, copy target, lsp_copy_names(ref import_decl.names), copy import_decl.span));
+                (borrow files[i].imports).push(new LinkImport(move qualifier, copy target, lsp_copy_names(ref import_decl.names), copy import_decl.span, copy import_decl.passed));
             }
         }
     }
@@ -810,7 +769,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             (borrow file_imports).push(move taken);
             lsp_move_items(borrow files[i].items, borrow all_items);
         }
-        mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>());
+        mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>(), new List<List<String>>());
 
         mut Resolved resolved = resolve(ref module);
         diags = replace(borrow resolved.diags, new List<Diag>());
