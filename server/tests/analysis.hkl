@@ -944,6 +944,18 @@ private void an_unknown_name_is_reported(borrow Tally t) {
     expect(borrow t, (ref a.problems).len() == 1, "unknown name: one problem");
 }
 
+// The server checks for the machine it runs on: a branch of `when` that is not taken
+// there is read, but its names are not looked up, so it reports nothing from them. A
+// syntax error in it is reported all the same.
+private void a_branch_of_when_not_taken_is_not_checked(borrow Tally t) {
+    LspAnalysis a = alone("when windows and linux {\n    int nowhere() {\n        return missing_everywhere;\n    }\n}\n\nwhen windows {\n    const int width = 1;\n} else {\n    const int width = 2;\n}\n\ntype Key = when windows { int32 } else { uint32 };\n\nint main() {\n    Key key = 0;\n    return width - width;\n}\n");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "when: no problems from a branch not taken");
+    LspAnalysis broken = alone("when windows and linux {\n    int nowhere() {\n        return ;;\n    }\n    int (\n}\n\nint main() {\n    return 0;\n}\n");
+    show(ref broken);
+    expect(borrow t, (ref broken.problems).len() >= 1, "when: a syntax error in a branch not taken is reported");
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
     List<String> wanted = args();
@@ -992,6 +1004,8 @@ int main() {
     a_module_has_a_file_for_each_target(borrow t);
     println("an_unknown_name_is_reported");
     an_unknown_name_is_reported(borrow t);
+    println("a_branch_of_when_not_taken_is_not_checked");
+    a_branch_of_when_not_taken_is_not_checked(borrow t);
     println("a_file_of_the_standard_library_is_checked_as_one");
     a_file_of_the_standard_library_is_checked_as_one(borrow t);
     println("a_file_named_like_a_module_of_the_standard_library_is_the_programs");
