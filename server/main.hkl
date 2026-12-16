@@ -656,6 +656,7 @@ private str lsp_keyword_note(copy Kw kw) {
         Kw::NoneValue => "`none`: the empty value of a `T?`.",
         Kw::Null => "`null<T>`: the pointer to nothing, the same as `0 as ptr<T>`.",
         Kw::When => "`when windows { ... } else { ... }`: declarations, fields, functions of C or a type for some targets only, chosen when the program is compiled. The words are `windows`, `linux`, `macos`, `x64` and `arm64`, with `and`, `or`, `not`. A branch not taken is not checked here: `hklc check --all-targets` checks them all.",
+        Kw::Compile => "`compile int f() { ... }`: a function the compiler can run while it compiles, for the value of a `const`. It is also an ordinary function. It may not use `unsafe`, C, tasks or the system.",
         default => "",
     };
 }
@@ -829,6 +830,7 @@ private List<Kw> lsp_keywords() {
     (borrow out).push(Kw::Cancel);
     (borrow out).push(Kw::Namespace);
     (borrow out).push(Kw::When);
+    (borrow out).push(Kw::Compile);
     return out;
 }
 

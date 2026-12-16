@@ -116,7 +116,7 @@
         },
         {
           "name": "storage.type.hkl",
-          "match": "\\b(?:type|enum|interface|extend|with|auto|mode|new|import|unsafe|extern|as|const|format|embed|routine|namespace|when)\\b"
+          "match": "\\b(?:type|enum|interface|extend|with|auto|mode|new|import|unsafe|extern|as|const|format|embed|routine|namespace|when|compile)\\b"
         },
         {
           "name": "storage.modifier.hkl",

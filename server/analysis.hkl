@@ -21,6 +21,7 @@ import hklc::ast;
 import hklc::borrowck;
 import hklc::codegen;
 import hklc::expand;
+import hklc::interpret;
 import hklc::link;
 import hklc::packages;
 import hklc::load;
@@ -844,8 +845,12 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
         }
         mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>(), new List<List<String>>());
 
+        // As in the compiler's driver: the constants that `compile` functions work
+        // out are worked out first.
+        mut CompileTime worked = work_out_constants(borrow module);
         mut Resolved resolved = resolve(ref module);
         diags = replace(borrow resolved.diags, new List<Diag>());
+        lsp_add_diags(borrow diags, replace(borrow worked.diags, new List<Diag>()));
         // As in the compiler's driver: constants and type aliases are put in next.
         if lsp_only_warnings(ref diags) {
             lsp_add_diags(borrow diags, expand(borrow module));
@@ -865,6 +870,8 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
                 lsp_add_diags(borrow diags, check_borrows(ref module, borrow result.info, ref resolved.block_modes));
                 // What tasks get to through function values, interfaces and `drop`.
                 lsp_add_diags(borrow diags, check_tasks(ref module, ref result.info, ref resolved.block_modes, borrow result.tasks));
+                // What `compile` functions do that the compiler does not run.
+                lsp_add_diags(borrow diags, compile_problems(ref module, borrow result.info, borrow result.later, ref worked.globals));
             }
             lsp_add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));
             relocate(ref module, borrow diags);
