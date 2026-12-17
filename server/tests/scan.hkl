@@ -216,6 +216,22 @@ private const str when_src = "type Window {\n    int32 width;\n    when windows 
 
 // What the branches of `when` hold is declared in the context around them: fields in
 // the type, functions at the top of the file.
+// The variants of an enum with numbers, and those with annotations in front, whose
+// values are no variants.
+private void variants_with_annotations_are_found(borrow Tally t, ref Scan builtin) {
+    str src = "enum Level: uint8 {\n    @json(name = \"low\", as = Case::Upper) Low = 1,\n    @tag High = 200,\n    Top,\n}\n\nenum Shape {\n    @json(name = \"dot\") Point,\n    @a @marks::b(1) (int, float) Pair,\n}\n";
+    Scan scanned = scan_file(ref src, ref builtin, ref new List<ScanDecl>());
+    ref List<ScanDecl> d = ref scanned.decls;
+    expect_len(borrow t, "variants with annotations", (ref d).len(), 7);
+    expect_decl(borrow t, ref d, 0, "Level", ScanKind::Enum, "");
+    expect_decl(borrow t, ref d, 1, "Low", ScanKind::EnumMember, "Level");
+    expect_decl(borrow t, ref d, 2, "High", ScanKind::EnumMember, "Level");
+    expect_decl(borrow t, ref d, 3, "Top", ScanKind::EnumMember, "Level");
+    expect_decl(borrow t, ref d, 4, "Shape", ScanKind::Enum, "");
+    expect_decl(borrow t, ref d, 5, "Point", ScanKind::EnumMember, "Shape");
+    expect_decl(borrow t, ref d, 6, "Pair", ScanKind::EnumMember, "Shape");
+}
+
 private void branches_of_when_hold_declarations(borrow Tally t, ref Scan builtin) {
     Scan s = scan_file(ref when_src, ref builtin, new List<ScanDecl>());
     ref List<ScanDecl> d = ref s.decls;
@@ -404,6 +420,7 @@ int main() {
     broken_lines_do_not_stop_the_colours(borrow t);
     definitions_follow_names(borrow t, ref builtin);
     namespaces_hold_declarations(borrow t, ref builtin);
+    variants_with_annotations_are_found(borrow t, ref builtin);
     branches_of_when_hold_declarations(borrow t, ref builtin);
     imported_declarations_are_known(borrow t, ref builtin);
     the_built_in_declarations_are_scanned(borrow t, ref builtin);

@@ -589,7 +589,7 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
         } else if ctx.shape == 2
             && scan_type_ident_at(ref toks, copy i)
             && enum_nesting == 0
-            && (scan_sign_at(ref toks, i + 1, Punct::Comma) || scan_sign_at(ref toks, i + 1, Punct::RBrace)) {
+            && (scan_sign_at(ref toks, i + 1, Punct::Comma) || scan_sign_at(ref toks, i + 1, Punct::RBrace) || scan_sign_at(ref toks, i + 1, Punct::Eq)) {
             String name = scan_name_text(ref toks[i].tok);
             String? owner = new String(ref ctx.owner);
             scan_declare(ref toks, borrow s, copy i, ref name, ScanKind::EnumMember, move owner);

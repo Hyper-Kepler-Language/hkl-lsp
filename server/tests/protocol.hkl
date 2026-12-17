@@ -494,6 +494,30 @@ private void annotations_are_known(borrow Tally t, ref str server) {
     stopped(borrow t, borrow s, copy done);
 }
 
+// A loop over the variants of an enum, with annotations on them, has no problems; the
+// annotation on a variant shows its declaration, and the variants are known.
+private void annotations_on_variants_are_known(borrow Tally t, ref str server) {
+    str source = "import std::json;\nimport std::list;\nimport std::variants;\n\nannotation tag(int weight = 1) on variant;\n\ninterface Weighed {\n    Self? heaviest();\n\n    auto Self? heaviest() {\n        for variant in type {\n            if variant has tag && variant.tag.weight > 5 {\n                return variant.value;\n            }\n        }\n        return none;\n    }\n}\n\nenum Level: uint8 {\n    @json(name = \"low\") Low = 1,\n    @tag(weight = 9) High = 200,\n}\n\nextend Level with Weighed auto;\nextend Level with Variants auto;\nextend Level with Json auto;\n\nint main() {\n    Level level = Level::High;\n    return (ref Level::variants()).len();\n}\n";
+    mut Session s = start(ref server);
+    open_doc(borrow s, ref source);
+    // `tag` in `@tag(weight = 9)`, and `High` in `Level::High`.
+    int on_use = at(borrow s, "textDocument/hover", 21, 6);
+    int on_variant = at(borrow s, "textDocument/hover", 29, 26);
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    JsonValue found = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref found) == 0, ref format "no problems: {found}");
+    JsonValue hover = reply(borrow t, borrow s, copy on_use, "hover");
+    str use_text = json_text(json_path(ref hover, "contents.value"));
+    expect(borrow t, contains(ref use_text, "annotation tag(int weight = 1) on variant;"), ref use_text);
+    JsonValue variant = reply(borrow t, borrow s, copy on_variant, "hover on a variant");
+    str variant_text = json_text(json_path(ref variant, "contents.value"));
+    expect(borrow t, contains(ref variant_text, "High"), ref variant_text);
+    stopped(borrow t, borrow s, copy done);
+}
+
 // One hint of what an annotation left out: its tag, its place on one line, its message.
 private void expect_left_out(borrow Tally t, ref JsonValue found, copy int index, copy int tag, copy int line, copy int from, copy int to, ref str message) {
     ref JsonValue one = json_item(ref found, copy index);
@@ -910,7 +934,7 @@ private void imports_complete(borrow Tally t, ref str server) {
         str one = copy wanted[i];
         expect(borrow t, listed(ref modules, ref one), ref format "`std::{one}` is missing: {modules_shown}");
     }
-    expect(borrow t, (ref modules).len() == 27 && !listed(ref modules, "builtin") && !listed(ref modules, "main"), ref format "the modules of std and nothing else: {modules_shown}");
+    expect(borrow t, (ref modules).len() == 28 && !listed(ref modules, "builtin") && !listed(ref modules, "main"), ref format "the modules of std and nothing else: {modules_shown}");
     JsonValue text_item = item_named(ref std_reply, "text");
     str text_detail = json_text(json_get(ref text_item, "detail"));
     expect(borrow t, text_detail == "working with text and turning numbers into text and back.", ref format "the detail of `text`: {text_item}");
@@ -1114,6 +1138,7 @@ int main() {
     run_test(borrow t, ref server, ref only, "several_quick_edits_are_checked_once", several_quick_edits_are_checked_once);
     run_test(borrow t, ref server, ref only, "hover_shows_types", hover_shows_types);
     run_test(borrow t, ref server, ref only, "annotations_are_known", annotations_are_known);
+    run_test(borrow t, ref server, ref only, "annotations_on_variants_are_known", annotations_on_variants_are_known);
     run_test(borrow t, ref server, ref only, "what_annotations_leave_out_is_marked", what_annotations_leave_out_is_marked);
     run_test(borrow t, ref server, ref only, "definition_outline_completion_and_colours", definition_outline_completion_and_colours);
     run_test(borrow t, ref server, ref only, "unknown_requests_get_an_error_and_closing_clears_problems", unknown_requests_get_an_error_and_closing_clears_problems);
