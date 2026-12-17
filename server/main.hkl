@@ -453,7 +453,9 @@ private JsonValue lsp_capabilities() {
     List<str> modifiers = token_modifiers();
     JsonValue legend = json_put(json_put(json_object(), "tokenTypes", lsp_texts(ref types)), "tokenModifiers", lsp_texts(ref modifiers));
     JsonValue tokens = json_put(json_put(json_put(json_object(), "legend", move legend), "full", json_of_bool(true)), "range", json_of_bool(false));
-    JsonValue triggers = json_append(json_append(json_array(), json_of_str(".")), json_of_str(":"));
+    // `{`, `,` and a space open the list only within an `import`: `import `,
+    // `import std::text::{trim, `.
+    JsonValue triggers = json_append(json_append(json_append(json_append(json_append(json_array(), json_of_str(".")), json_of_str(":")), json_of_str("{")), json_of_str(",")), json_of_str(" "));
     JsonValue sync = json_put(json_put(json_object(), "openClose", json_of_bool(true)), "change", json_of_int(1));
     mut JsonValue capabilities = json_object();
     json_set(borrow capabilities, "textDocumentSync", move sync);
@@ -775,7 +777,9 @@ private const int complete_interface = 8;
 private const int complete_module = 9;
 private const int complete_enum = 13;
 private const int complete_keyword = 14;
+private const int complete_folder = 19;
 private const int complete_enum_member = 20;
+private const int complete_constant = 21;
 private const int complete_struct = 22;
 private const int complete_type_parameter = 25;
 
@@ -887,6 +891,89 @@ private type LspItem {
     String label;
     int kind;
     String detail;
+    // Markdown shown beside the list; empty for none.
+    String documentation;
+    // What goes into the text, if not the label.
+    String insert;
+}
+
+private LspItem lsp_item(move String label, copy int kind, move String detail) {
+    return new LspItem(move label, copy kind, move detail, new String(""), new String(""));
+}
+
+// The open documents that have a path, by its key: `analysis` reads them from the
+// editor rather than from the disk.
+private LspOpenFiles lsp_open_files(ref LspServer server) {
+    mut LspOpenFiles open = new Map<String, String>();
+    for (int i in 0..(ref server.docs).len()) {
+        if (ref server.docs[i].path).len() > 0 {
+            (borrow open).insert(path_key(ref server.docs[i].path), new String(ref server.docs[i].source));
+        }
+    }
+    return open;
+}
+
+private int lsp_import_name_kind(ref str kind) {
+    return switch by kind {
+        "function" => complete_function,
+        "annotation" => complete_function,
+        "type" => complete_struct,
+        "alias" => complete_struct,
+        "enum" => complete_enum,
+        "interface" => complete_interface,
+        "constant" => complete_constant,
+        "namespace" => complete_module,
+        default => complete_variable,
+    };
+}
+
+// What completes within an `import`, or `none` where the word that starts at
+// `word_start` is not in one:
+//
+// - after `import `: `std`, the modules and directories of the package, and the
+//   packages it depends on;
+// - after `import std::`: the modules of the standard library; after `import a::`,
+//   the modules of the directory or package `a`;
+// - after `import a::b::`, where `a::b` is a module, also its names, written as a list:
+//   `{trim}`;
+// - within `import a::b::{ }`: the names of the module that the document may use,
+//   but those the list has already.
+private List<LspItem>? lsp_import_completion(ref LspServer server, ref LspDoc doc, copy int word_start) {
+    str source = (ref doc.source).as_str();
+    ImportPlace place = import_place(ref source, ref doc.scan.tokens, copy word_start);
+    if place.spot == ImportSpot::Elsewhere {
+        return none;
+    }
+    LspOpenFiles open = lsp_open_files(ref server);
+    List<List<String>> imports = import_paths(ref doc.scan.tokens);
+    mut List<LspItem> items = new List<LspItem>();
+    bool names_too = place.spot == ImportSpot::Names || ((ref place.path).len() > 0 && !((ref place.path).len() == 1 && (ref place.path[0]).equals("std")));
+    if place.spot == ImportSpot::Path {
+        List<LspImportChoice> choices = lsp_import_choices(ref doc.path, ref imports, ref place.path, ref open);
+        for (int i in 0..(ref choices).len()) {
+            ref LspImportChoice choice = ref choices[i];
+            int kind = if (ref choice.kind).equals("directory") { complete_folder; } else { complete_module; };
+            (borrow items).push(new LspItem(new String(ref choice.name), copy kind, new String(ref choice.detail), new String(ref choice.documentation), new String("")));
+        }
+    }
+    if names_too {
+        List<LspImportName> names = lsp_import_names(ref doc.path, ref imports, ref place.path, ref open);
+        for (int i in 0..(ref names).len()) {
+            ref LspImportName name = ref names[i];
+            if (ref place.listed).contains(ref name.name) {
+                continue;
+            }
+            mut String insert = new String("");
+            if place.spot == ImportSpot::Path {
+                // `import std::text::` takes names only as a list.
+                (borrow insert).push_byte('{');
+                (borrow insert).push_str(ref name.name);
+                (borrow insert).push_byte('}');
+            }
+            (borrow items).push(new LspItem(new String(ref name.name), lsp_import_name_kind(ref name.kind), new String(ref name.detail), new String(ref name.documentation), move insert));
+        }
+    }
+    return items;
 }
 
 private bool lsp_word_byte(copy uint8 b) {
@@ -916,9 +1003,19 @@ private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonV
     str source = (ref doc.source).as_str();
     int word_start = lsp_word_start(ref source, copy offset);
     str before = source[0..word_start];
+
+    switch by lsp_import_completion(ref server, ref doc, copy word_start) {
+        some found => { return lsp_completion_list(ref found); }
+        none => {}
+    }
+    mut List<LspItem> items = new List<LspItem>();
+    // A typed `{`, `,` or space asks for completion only within an `import`.
+    str trigger = json_text(json_path(ref params, "context.triggerCharacter"));
+    if trigger == "{" || trigger == "," || trigger == " " {
+        return lsp_completion_list(ref items);
+    }
     List<ScanDecl> all_decls = lsp_visible_decls(ref server, ref doc);
 
-    mut List<LspItem> items = new List<LspItem>();
     if ends_with(ref before, "::") {
         // `Shape::` offers the variants and methods of `Shape`.
         int owner_end = word_start - 2;
@@ -927,7 +1024,7 @@ private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonV
         for (int i in 0..(ref all_decls).len()) {
             ref ScanDecl decl = ref all_decls[i];
             if lsp_container_is(ref decl.container, ref owner) && decl.kind != ScanKind::Property {
-                (borrow items).push(new LspItem(new String(ref decl.name), lsp_completion_kind(copy decl.kind), new String(ref owner)));
+                (borrow items).push(lsp_item(new String(ref decl.name), lsp_completion_kind(copy decl.kind), new String(ref owner)));
             }
         }
     } else if ends_with(ref before, ".") && !ends_with(ref before, "..") {
@@ -942,7 +1039,7 @@ private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonV
                     }
                     none => {}
                 }
-                (borrow items).push(new LspItem(new String(ref decl.name), lsp_completion_kind(copy decl.kind), move detail));
+                (borrow items).push(lsp_item(new String(ref decl.name), lsp_completion_kind(copy decl.kind), move detail));
             }
         }
     } else {
@@ -950,7 +1047,7 @@ private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonV
             ref ScanDecl decl = ref all_decls[i];
             ScanKind kind = copy decl.kind;
             if kind == ScanKind::Function || kind == ScanKind::Struct || kind == ScanKind::Enum || kind == ScanKind::Interface || kind == ScanKind::TypeParameter || kind == ScanKind::Namespace {
-                (borrow items).push(new LspItem(new String(ref decl.name), lsp_completion_kind(copy kind), new String("")));
+                (borrow items).push(lsp_item(new String(ref decl.name), lsp_completion_kind(copy kind), new String("")));
             }
         }
         // Parameters and local variables: every plain name the file mentions.
@@ -960,7 +1057,7 @@ private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonV
             if !here {
                 switch by token.tok {
                     Tok::Ident name => {
-                        (borrow items).push(new LspItem(new String(ref name), complete_variable, new String("")));
+                        (borrow items).push(lsp_item(new String(ref name), complete_variable, new String("")));
                     }
                     default => {}
                 }
@@ -968,15 +1065,19 @@ private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonV
         }
         List<Kw> keywords = lsp_keywords();
         for (int i in 0..(ref keywords).len()) {
-            (borrow items).push(new LspItem(new String(kw_word(copy keywords[i])), complete_keyword, new String("")));
+            (borrow items).push(lsp_item(new String(kw_word(copy keywords[i])), complete_keyword, new String("")));
         }
         List<Prim> primitives = lsp_primitives();
         for (int i in 0..(ref primitives).len()) {
-            (borrow items).push(new LspItem(new String(prim_word(copy primitives[i])), complete_keyword, new String("")));
+            (borrow items).push(lsp_item(new String(prim_word(copy primitives[i])), complete_keyword, new String("")));
         }
     }
+    return lsp_completion_list(ref items);
+}
 
-    // The first entry for a name wins: a declaration before a plain mention.
+// The answer to a completion request. The first entry for a name wins: a declaration
+// before a plain mention.
+private JsonValue lsp_completion_list(ref List<LspItem> items) {
     mut Map<String, bool> seen = new Map<String, bool>();
     mut JsonValue list = json_array();
     for (int i in 0..(ref items).len()) {
@@ -985,7 +1086,14 @@ private JsonValue lsp_completion(ref LspServer server, ref LspDoc doc, ref JsonV
             continue;
         }
         (borrow seen).insert(new String(ref item.label), true);
-        JsonValue one = json_put(json_put(json_put(json_object(), "label", json_of_str(ref item.label)), "kind", json_of_int(copy item.kind)), "detail", json_of_str(ref item.detail));
+        mut JsonValue one = json_put(json_put(json_put(json_object(), "label", json_of_str(ref item.label)), "kind", json_of_int(copy item.kind)), "detail", json_of_str(ref item.detail));
+        if (ref item.documentation).len() > 0 {
+            JsonValue documentation = json_put(json_put(json_object(), "kind", json_of_str("markdown")), "value", json_of_str(ref item.documentation));
+            json_set(borrow one, "documentation", move documentation);
+        }
+        if (ref item.insert).len() > 0 {
+            json_set(borrow one, "insertText", json_of_str(ref item.insert));
+        }
         json_push(borrow list, move one);
     }
     return json_put(json_put(json_object(), "isIncomplete", json_of_bool(false)), "items", move list);

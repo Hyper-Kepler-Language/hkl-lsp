@@ -584,6 +584,114 @@ private void a_package_taken_with_git_is_read_from_the_cache(borrow Tally t) {
     tree_drop(ref tree);
 }
 
+private bool chosen(ref List<LspImportChoice> choices, ref str name) {
+    for (int i in 0..(ref choices).len()) {
+        if (ref choices[i].name).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+private LspImportName? name_of(ref List<LspImportName> names, ref str name) {
+    for (int i in 0..(ref names).len()) {
+        if (ref names[i].name).equals(ref name) {
+            return new LspImportName(new String(ref names[i].name), new String(ref names[i].kind), new String(ref names[i].detail), new String(ref names[i].documentation));
+        }
+    }
+    return none;
+}
+
+private bool has_name(ref List<LspImportName> names, ref str name) {
+    for (int i in 0..(ref names).len()) {
+        if (ref names[i].name).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+private List<String> path_of(ref str written) {
+    mut List<String> out = new List<String>();
+    List<str> parts = split(ref written, ':');
+    for (int i in 0..(ref parts).len()) {
+        if (ref parts[i]).len() > 0 {
+            (borrow out).push(new String(ref parts[i]));
+        }
+    }
+    return out;
+}
+
+// What completes within `import`: packages taken with git are known from `hkl.lock`
+// and the cache, as for checking.
+private void imports_complete_from_the_lock_and_the_cache(borrow Tally t) {
+    str commit = "0123456789abcdef0123456789abcdef01234567";
+    str address = "https://example.invalid/owner/vec";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("app/hkl.toml"));
+    (borrow files).push(format "[package]\nname = \"app\"\n\n[dependencies]\nvec = {{ git = \"{address}\", version = \"0.1\" }}\n");
+    (borrow files).push(new String("app/hkl.lock"));
+    (borrow files).push(format "[[package]]\ngit = \"{address}\"\nversion = \"0.1.4\"\ncommit = \"{commit}\"\n");
+    (borrow files).push(new String("app/main.hkl"));
+    (borrow files).push(new String("import vec;\n\nint main() {\n    return vec_value();\n}\n"));
+    (borrow files).push(new String("app/geometry/shapes.hkl"));
+    (borrow files).push(new String("// Shapes.\npublic int sides() {\n    return 4;\n}\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/hkl.toml");
+    (borrow files).push(new String("[package]\nname = \"vec\"\nversion = \"0.1.4\"\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/lib.hkl");
+    (borrow files).push(new String("public import more;\n\npublic int vec_value() {\n    return 4;\n}\n\nint inside() {\n    return 5;\n}\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/more.hkl");
+    (borrow files).push(new String("public int more_value() {\n    return 6;\n}\n"));
+    Tree tree = tree_new("imports", ref files);
+    String cache = tree_path(ref tree, "cache");
+    unsafe {
+        set_env_var("HKL_CACHE", ref cache);
+    }
+    String main = tree_path(ref tree, "app/main.hkl");
+    LspOpenFiles open = new Map<String, String>();
+    List<List<String>> imports = new List<List<String>>();
+    List<LspImportChoice> first = lsp_import_choices(ref main, ref imports, ref new List<String>(), ref open);
+    expect(borrow t, chosen(ref first, "std") && chosen(ref first, "vec") && chosen(ref first, "geometry"), "imports: std, the package from the cache and a directory");
+    expect(borrow t, !chosen(ref first, "main") && !chosen(ref first, "cache"), "imports: not the file itself");
+    List<LspImportChoice> below = lsp_import_choices(ref main, ref imports, ref path_of("geometry"), ref open);
+    expect(borrow t, (ref below).len() == 1 && chosen(ref below, "shapes") && below[0].detail == "Shapes.", "imports: the modules of a directory");
+    List<LspImportChoice> in_vec = lsp_import_choices(ref main, ref imports, ref path_of("vec"), ref open);
+    expect(borrow t, (ref in_vec).len() == 1 && chosen(ref in_vec, "more"), "imports: the modules of a package, without lib");
+    // `vec` passes on `more`; what has no word is the package's own.
+    List<LspImportName> names = lsp_import_names(ref main, ref imports, ref path_of("vec"), ref open);
+    expect(borrow t, (ref names).len() == 2, "imports: two names of vec");
+    switch by name_of(ref names, "more_value") {
+        some found => { expect(borrow t, found.kind == "function" && found.detail == "int more_value()", "imports: a name passed on"); }
+        none => { expect(borrow t, false, "imports: more_value is passed on"); }
+    }
+    unsafe {
+        remove_env_var("HKL_CACHE");
+    }
+    tree_drop(ref tree);
+
+    // A document that was never saved imports from `std` only.
+    List<LspImportChoice> unsaved = lsp_import_choices("", ref imports, ref new List<String>(), ref open);
+    expect(borrow t, (ref unsaved).len() == 1 && chosen(ref unsaved, "std"), "imports: unsaved, std alone");
+    List<LspImportChoice> modules = lsp_import_choices("", ref imports, ref path_of("std"), ref open);
+    mut int count = 0;
+    while (ref std_name(copy count)).len() > 0 {
+        count += 1;
+    }
+    expect(borrow t, (ref modules).len() == count, "imports: every module of std");
+    List<LspImportName> math = lsp_import_names("", ref imports, ref path_of("std::math"), ref open);
+    switch by name_of(ref math, "pi") {
+        some found => { expect(borrow t, found.kind == "constant" && found.detail == "const float pi = 3.14159265358979323846", "imports: pi is a constant"); }
+        none => { expect(borrow t, false, "imports: std::math has pi"); }
+    }
+    switch by name_of(ref math, "Number") {
+        some found => { expect(borrow t, found.kind == "interface", "imports: Number is an interface"); }
+        none => { expect(borrow t, false, "imports: std::math has Number"); }
+    }
+    // `std::list` passes on the interfaces of `std::container` it lists.
+    List<LspImportName> list = lsp_import_names("", ref imports, ref path_of("std::list"), ref open);
+    expect(borrow t, has_name(ref list, "List") && has_name(ref list, "Container") && !has_name(ref list, "Sortable"), "imports: List and what std::list passes on");
+}
+
 private void files_that_import_each_other_are_read_once(borrow Tally t) {
     str a_src = "import b;\n\npublic int one() {\n    return 1;\n}\n\nint main() {\n    return two();\n}\n";
     str b_src = "import a;\n\npublic int two() {\n    return one() + 1;\n}\n";
@@ -1058,6 +1166,8 @@ int main() {
     packages_and_their_dependencies(borrow t);
     println("a_package_taken_with_git_is_read_from_the_cache");
     a_package_taken_with_git_is_read_from_the_cache(borrow t);
+    println("imports_complete_from_the_lock_and_the_cache");
+    imports_complete_from_the_lock_and_the_cache(borrow t);
     println("files_that_import_each_other_are_read_once");
     files_that_import_each_other_are_read_once(borrow t);
     println("a_module_has_a_file_for_each_target");

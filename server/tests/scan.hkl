@@ -324,8 +324,79 @@ private void the_legend_matches(borrow Tally t) {
     expect_true(borrow t, "literal", modifiers[4] == "literal" && mod_literal == 16);
 }
 
+// The place within an `import` of the word that ends where `src` ends.
+private ImportPlace place_at_end(ref str src) {
+    List<Token> toks = lex_resilient(ref src);
+    mut int start = (ref src).len();
+    while start > 0 {
+        uint8 b = (ref src).byte(start - 1);
+        bool word = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+        if !word {
+            break;
+        }
+        start -= 1;
+    }
+    return import_place(ref src, ref toks, copy start);
+}
+
+private String joined(ref List<String> parts) {
+    mut String out = new String("");
+    for (int i in 0..(ref parts).len()) {
+        if i > 0 {
+            (borrow out).push_str(" ");
+        }
+        (borrow out).push_str(ref parts[i]);
+    }
+    return out;
+}
+
+private void expect_place(borrow Tally t, ref str src, copy ImportSpot spot, ref str path, ref str listed) {
+    ImportPlace place = place_at_end(ref src);
+    String got_path = joined(ref place.path);
+    String got_listed = joined(ref place.listed);
+    bool right = place.spot == spot && got_path == path && got_listed == listed;
+    expect_true(borrow t, ref format "import place of `{src}`: path `{got_path}`, listed `{got_listed}`", copy right);
+}
+
+private void places_within_imports_are_found(borrow Tally t) {
+    expect_place(borrow t, "import ", ImportSpot::Path, "", "");
+    expect_place(borrow t, "int x;\nimport st", ImportSpot::Path, "", "");
+    expect_place(borrow t, "public import ", ImportSpot::Path, "", "");
+    expect_place(borrow t, "import std::", ImportSpot::Path, "std", "");
+    expect_place(borrow t, "import std::te", ImportSpot::Path, "std", "");
+    expect_place(borrow t, "import geometry::shapes::", ImportSpot::Path, "geometry shapes", "");
+    expect_place(borrow t, "import std::text::{", ImportSpot::Names, "std text", "");
+    expect_place(borrow t, "import std::text::{trim, ", ImportSpot::Names, "std text", "trim");
+    expect_place(borrow t, "import std::text::{trim,\n    Lines, sp", ImportSpot::Names, "std text", "trim Lines");
+    // The names after the place count too.
+    List<Token> toks = lex_resilient("import std::text::{trim, , split};\n");
+    ImportPlace both = import_place("import std::text::{trim, , split};\n", ref toks, 25);
+    String listed = joined(ref both.listed);
+    expect_true(borrow t, ref format "names on both sides: `{listed}`", both.spot == ImportSpot::Names && listed == "trim split");
+    // Elsewhere, completion is not about an `import`.
+    expect_place(borrow t, "", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "int main() {\n    Shape::", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text;\nint x = ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text;\n// import ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text as ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "call(a, ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "int main() {", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text::{trim ", ImportSpot::Elsewhere, "", "");
+
+    List<Token> written = lex_resilient("import std::text;\nimport geometry::shapes as geo;\nimport std::list::{List};\nimport std::");
+    List<List<String>> paths = import_paths(ref written);
+    expect_true(borrow t, "three whole imports", (ref paths).len() == 3);
+    if (ref paths).len() == 3 {
+        String second = joined(ref paths[1]);
+        String third = joined(ref paths[2]);
+        expect_true(borrow t, ref format "the second is `{second}`", second == "geometry shapes");
+        expect_true(borrow t, ref format "the third is `{third}`", third == "std list");
+    }
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
+    places_within_imports_are_found(borrow t);
     Scan builtin = builtin_scan();
     declarations_are_found(borrow t, ref builtin);
     tokens_are_classified(borrow t, ref builtin);

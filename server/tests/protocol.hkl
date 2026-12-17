@@ -778,6 +778,149 @@ private void a_program_of_several_files(borrow Tally t, ref str server) {
     }
 }
 
+private void write_or_fail(borrow Tally t, ref str path, ref str text) {
+    switch by write_file(ref path, ref text) {
+        ok => {}
+        error problem => { expect(borrow t, false, ref format "cannot write {path}"); }
+    }
+}
+
+private void make_dir(ref str path) {
+    if on_windows() {
+        shell(ref format "mkdir \"{path}\"");
+    } else {
+        shell(ref format "mkdir -p \"{path}\"");
+    }
+}
+
+// The item of a completion answer with this label, or null.
+private JsonValue item_named(ref JsonValue completion, ref str label) {
+    ref JsonValue items = json_get(ref completion, "items");
+    for (int i in 0..json_len(ref items)) {
+        if json_text(json_get(json_item(ref items, copy i), "label")) == label {
+            return json_copy(json_item(ref items, copy i));
+        }
+    }
+    return json_null();
+}
+
+private JsonValue with_trigger(move JsonValue params, ref str character) {
+    JsonValue context = json_put(json_put(json_object(), "triggerKind", json_of_int(2)), "triggerCharacter", json_of_str(ref character));
+    return json_put(move params, "context", move context);
+}
+
+// Completion within `import`: the modules of the standard library, the modules and
+// packages of the program, and the names a module offers to a list.
+private void imports_complete(borrow Tally t, ref str server) {
+    String dir = temp_dir();
+    str sep = slash();
+    int stamp = now_ms();
+    String root = format "{dir}{sep}hkl-lsp-imports-{stamp}";
+    String app = format "{root}{sep}app";
+    String util = format "{app}{sep}util";
+    String shapes = format "{root}{sep}shapes";
+    make_dir(ref util);
+    make_dir(ref shapes);
+    write_or_fail(borrow t, ref format "{app}{sep}hkl.toml", "name = \"app\"\n\n[dependencies]\nshapes = \"../shapes\"\n");
+    write_or_fail(borrow t, ref format "{app}{sep}helper.hkl", "// Helps with things.\npublic int help() {\n    return 1;\n}\n");
+    write_or_fail(borrow t, ref format "{app}{sep}helper_test.hkl", "void test_help() {}\n");
+    write_or_fail(borrow t, ref format "{util}{sep}counter.hkl", "// Counting.\n\n// Where counting starts.\npublic int start() {\n    return 0;\n}\n\nint shared() {\n    return 1;\n}\n\nprivate int hidden() {\n    return 2;\n}\n\npublic const int most = 9;\n");
+    write_or_fail(borrow t, ref format "{shapes}{sep}hkl.toml", "name = \"shapes\"\n");
+    write_or_fail(borrow t, ref format "{shapes}{sep}lib.hkl", "// Shapes.\npublic type Square {\n    public int side;\n}\n");
+    write_or_fail(borrow t, ref format "{shapes}{sep}circle.hkl", "// Round shapes.\npublic type Circle {\n    public int radius;\n}\n");
+    str main_text = "import util::counter;\nimport std::text::{trim, };\nimport std::te\nimport \nimport util::counter::{\nint main() {\n    return start();\n}\nimport std::text::\nimport shapes::\n";
+    String main_path = format "{app}{sep}main.hkl";
+    write_or_fail(borrow t, ref main_path, ref main_text);
+    String main_uri = file_uri(ref main_path);
+
+    mut Session s = start(ref server);
+    notify(borrow s, "textDocument/didOpen", opened(ref main_uri, ref main_text));
+    int std_id = request(borrow s, "textDocument/completion", with_trigger(position_in(ref main_uri, 2, 12), ":"));
+    int partial_id = request(borrow s, "textDocument/completion", position_in(ref main_uri, 2, 14));
+    int first_id = request(borrow s, "textDocument/completion", with_trigger(position_in(ref main_uri, 3, 7), " "));
+    int list_id = request(borrow s, "textDocument/completion", with_trigger(position_in(ref main_uri, 1, 25), ","));
+    int local_id = request(borrow s, "textDocument/completion", with_trigger(position_in(ref main_uri, 4, 23), "{"));
+    int module_id = request(borrow s, "textDocument/completion", with_trigger(position_in(ref main_uri, 8, 18), ":"));
+    int package_id = request(borrow s, "textDocument/completion", with_trigger(position_in(ref main_uri, 9, 15), ":"));
+    // Elsewhere, completion is as it was, and `,` opens nothing.
+    int general_id = request(borrow s, "textDocument/completion", position_in(ref main_uri, 6, 11));
+    int comma_id = request(borrow s, "textDocument/completion", with_trigger(position_in(ref main_uri, 6, 11), ","));
+    int done = stop(borrow s);
+    run_it(borrow s);
+    started(borrow t, borrow s);
+
+    JsonValue std_reply = reply(borrow t, borrow s, copy std_id, "completion");
+    List<String> modules = texts_of(json_get(ref std_reply, "items"), "label");
+    String modules_shown = shown(ref modules);
+    List<str> wanted = split("text io json meta list fs test net", ' ');
+    for (int i in 0..(ref wanted).len()) {
+        str one = copy wanted[i];
+        expect(borrow t, listed(ref modules, ref one), ref format "`std::{one}` is missing: {modules_shown}");
+    }
+    expect(borrow t, (ref modules).len() == 27 && !listed(ref modules, "builtin") && !listed(ref modules, "main"), ref format "the modules of std and nothing else: {modules_shown}");
+    JsonValue text_item = item_named(ref std_reply, "text");
+    str text_detail = json_text(json_get(ref text_item, "detail"));
+    expect(borrow t, text_detail == "working with text and turning numbers into text and back.", ref format "the detail of `text`: {text_item}");
+    expect(borrow t, json_int(json_get(ref text_item, "kind")) == 9, ref format "a module: {text_item}");
+    expect(borrow t, contains(json_text(json_path(ref text_item, "documentation.value")), "`std::text`"), ref format "the documentation of `text`: {text_item}");
+
+    JsonValue partial_reply = reply(borrow t, borrow s, copy partial_id, "completion");
+    List<String> partial = texts_of(json_get(ref partial_reply, "items"), "label");
+    String partial_shown = shown(ref partial);
+    expect(borrow t, listed(ref partial, "text") && listed(ref partial, "test") && !listed(ref partial, "return"), ref format "after `std::te`: {partial_shown}");
+
+    JsonValue first_reply = reply(borrow t, borrow s, copy first_id, "completion");
+    List<String> first = texts_of(json_get(ref first_reply, "items"), "label");
+    String first_shown = shown(ref first);
+    expect(borrow t, listed(ref first, "std") && listed(ref first, "shapes") && listed(ref first, "util") && listed(ref first, "helper"), ref format "after `import `: {first_shown}");
+    expect(borrow t, !listed(ref first, "main") && !listed(ref first, "helper_test") && !listed(ref first, "int"), ref format "not the file itself, tests or keywords: {first_shown}");
+    JsonValue helper_item = item_named(ref first_reply, "helper");
+    expect(borrow t, json_text(json_get(ref helper_item, "detail")) == "Helps with things.", ref format "the detail of `helper`: {helper_item}");
+    expect(borrow t, json_int(json_get(item_named(ref first_reply, "util"), "kind")) == 19, "a directory is a folder");
+
+    JsonValue list_reply = reply(borrow t, borrow s, copy list_id, "completion");
+    List<String> names = texts_of(json_get(ref list_reply, "items"), "label");
+    String names_shown = shown(ref names);
+    expect(borrow t, listed(ref names, "split") && listed(ref names, "starts_with") && listed(ref names, "parse_int"), ref format "the names of std::text: {names_shown}");
+    expect(borrow t, !listed(ref names, "trim"), ref format "`trim` is listed already: {names_shown}");
+    expect(borrow t, !listed(ref names, "c_strtod") && !listed(ref names, "std") && !listed(ref names, "return"), ref format "nothing private, no modules, no keywords: {names_shown}");
+    JsonValue split_item = item_named(ref list_reply, "split");
+    expect(borrow t, json_int(json_get(ref split_item, "kind")) == 3 && starts_with(json_text(json_get(ref split_item, "detail")), "List<str> split("), ref format "`split` is a function: {split_item}");
+    expect(borrow t, json_is_null(json_get(ref split_item, "insertText")), ref format "inserted as it is: {split_item}");
+
+    JsonValue local_reply = reply(borrow t, borrow s, copy local_id, "completion");
+    List<String> local = texts_of(json_get(ref local_reply, "items"), "label");
+    String local_shown = shown(ref local);
+    expect(borrow t, listed(ref local, "start") && listed(ref local, "shared") && listed(ref local, "most") && !listed(ref local, "hidden"), ref format "the names of util::counter: {local_shown}");
+    JsonValue start_item = item_named(ref local_reply, "start");
+    expect(borrow t, json_text(json_get(ref start_item, "detail")) == "int start()", ref format "the declaration of `start`: {start_item}");
+    expect(borrow t, json_text(json_path(ref start_item, "documentation.value")) == "Where counting starts.", ref format "the comment of `start`: {start_item}");
+    expect(borrow t, json_int(json_get(item_named(ref local_reply, "most"), "kind")) == 21, "`most` is a constant");
+
+    JsonValue module_reply = reply(borrow t, borrow s, copy module_id, "completion");
+    JsonValue trim_item = item_named(ref module_reply, "trim");
+    expect(borrow t, json_text(json_get(ref trim_item, "insertText")) == "{trim}", ref format "after `std::text::`, a name goes into a list: {trim_item}");
+
+    JsonValue package_reply = reply(borrow t, borrow s, copy package_id, "completion");
+    List<String> package_names = texts_of(json_get(ref package_reply, "items"), "label");
+    String package_shown = shown(ref package_names);
+    expect(borrow t, listed(ref package_names, "circle") && !listed(ref package_names, "lib") && listed(ref package_names, "Square"), ref format "after `shapes::`: {package_shown}");
+
+    JsonValue general_reply = reply(borrow t, borrow s, copy general_id, "completion");
+    List<String> general = texts_of(json_get(ref general_reply, "items"), "label");
+    String general_shown = shown(ref general);
+    expect(borrow t, listed(ref general, "main") && listed(ref general, "return") && listed(ref general, "float32") && !listed(ref general, "json"), ref format "completion elsewhere: {general_shown}");
+    JsonValue comma_reply = reply(borrow t, borrow s, copy comma_id, "completion");
+    expect(borrow t, json_len(json_get(ref comma_reply, "items")) == 0, ref format "a typed `,` outside an import: {comma_reply}");
+    stopped(borrow t, borrow s, copy done);
+
+    if on_windows() {
+        shell(ref format "rmdir /s /q \"{root}\"");
+    } else {
+        shell(ref format "rm -rf \"{root}\"");
+    }
+}
+
 // ----- the unit tests of main.rs -----
 
 // `read_message` there: headers other than `Content-Length` are skipped, its name is
@@ -922,6 +1065,7 @@ int main() {
     run_test(borrow t, ref server, ref only, "unknown_requests_get_an_error_and_closing_clears_problems", unknown_requests_get_an_error_and_closing_clears_problems);
     run_test(borrow t, ref server, ref only, "the_standard_library_is_known", the_standard_library_is_known);
     run_test(borrow t, ref server, ref only, "a_program_of_several_files", a_program_of_several_files);
+    run_test(borrow t, ref server, ref only, "imports_complete", imports_complete);
     int passed = copy t.passed;
     int failed = copy t.failed;
     println(ref format "{passed} checks passed, {failed} failed");
