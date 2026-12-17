@@ -944,6 +944,78 @@ private void an_unknown_name_is_reported(borrow Tally t) {
     expect(borrow t, (ref a.problems).len() == 1, "unknown name: one problem");
 }
 
+// The server checks for the machine it runs on: a branch of `when` that is not taken
+// there is read, but its names are not looked up, so it reports nothing from them. A
+// syntax error in it is reported all the same.
+private void a_branch_of_when_not_taken_is_not_checked(borrow Tally t) {
+    LspAnalysis a = alone("when windows and linux {\n    int nowhere() {\n        return missing_everywhere;\n    }\n}\n\nwhen windows {\n    const int width = 1;\n} else {\n    const int width = 2;\n}\n\ntype Key = when windows { int32 } else { uint32 };\n\nint main() {\n    Key key = 0;\n    return width - width;\n}\n");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "when: no problems from a branch not taken");
+    LspAnalysis broken = alone("when windows and linux {\n    int nowhere() {\n        return ;;\n    }\n    int (\n}\n\nint main() {\n    return 0;\n}\n");
+    show(ref broken);
+    expect(borrow t, (ref broken.problems).len() >= 1, "when: a syntax error in a branch not taken is reported");
+}
+
+// A constant that a `compile` function works out is worked out here too: a program
+// with one has no problems, a `panic` in it is shown where it stops, and what a
+// `compile` function may not do is shown where it does it.
+private void compile_functions_are_run(borrow Tally t) {
+    LspAnalysis a = alone("compile int fib(copy int n) {\n    if n < 2 {\n        return n;\n    }\n    return fib(n - 1) + fib(n - 2);\n}\n\nconst int big = fib(15);\n\nint main() {\n    int[big] numbers = [0; big];\n    return big - 610;\n}\n");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "compile: no problems");
+    str stops = "compile int checked(copy int n) {\n    if n > 3 {\n        panic(\"too large\");\n    }\n    return n;\n}\n\nconst int wrong = checked(9);\n\nint main() {\n    return wrong;\n}\n";
+    LspAnalysis b = alone(ref stops);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "compile: one problem for the panic");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, b.problems[0].start == lfind(ref stops, "panic(") && ends_with(ref b.problems[0].message, "`checked` stopped: too large"), "compile: the panic is shown where it is");
+    }
+    str prints = "import std::io;\n\ncompile int prints() {\n    println(\"no\");\n    return 1;\n}\n\nint main() {\n    return prints();\n}\n";
+    LspAnalysis c = alone(ref prints);
+    show(ref c);
+    expect(borrow t, (ref c.problems).len() == 1, "compile: one problem for printing");
+    if (ref c.problems).len() == 1 {
+        expect(borrow t, c.problems[0].start == lfind(ref prints, "println(") && starts_with(ref c.problems[0].message, "`prints` is a `compile` function and may not reach outside the compiler"), "compile: printing is shown where it is");
+    }
+}
+
+// The `annotate` of an annotation runs here too: what it rejects is shown at the
+// annotation, and a program it accepts has no problems.
+private void annotations_are_run(borrow Tally t) {
+    str head = "import std::meta;\nimport std::text;\n\nannotation json on field {\n    compile void annotate(ref Meta m) {\n        if starts_with(ref m.field.type_name, \"ptr\") {\n            (ref m).error(\"a pointer cannot be written as JSON\");\n        }\n    }\n}\n\n";
+    LspAnalysis a = alone(ref format "{head}type Fine {{\n    @json int a;\n}}\n\nint main() {{\n    return 0;\n}}\n");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "annotate: no problems");
+    String wrong = format "{head}type Raw {{\n    @json ptr<int> a;\n}}\n\nint main() {{\n    return 0;\n}}\n";
+    LspAnalysis b = alone(ref wrong);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "annotate: one problem for the pointer");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, b.problems[0].start == lfind(ref wrong, "@json ptr") && ends_with(ref b.problems[0].message, "a pointer cannot be written as JSON"), "annotate: the problem is shown at the annotation");
+    }
+}
+
+// An annotation that adds code: the program has no false problems, a mistake in what
+// it adds is shown where it is added, and the editor gets a note of the added code.
+private void annotations_add_code(borrow Tally t) {
+    str head = "import std::io;\nimport std::meta;\nimport std::string;\n\nannotation watch on variable {\n    compile void annotate(ref Meta m) {\n        for (Use use in ref m.variable.changes) {\n            (ref use).after(code { show(ref $(m.variable)); });\n        }\n    }\n}\n\nvoid show(ref int value) {\n    println(ref format \"{value}\");\n}\n\n";
+    String fine = format "{head}int main() {{\n    @watch mut int x = 2;\n    x = 3;\n    return x;\n}}\n";
+    LspAnalysis a = alone(ref fine);
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "added code: no problems");
+    expect(borrow t, (ref a.hints).len() == 2, "added code: a note for each change");
+    if (ref a.hints).len() == 2 {
+        expect(borrow t, (ref a.hints[0].label).equals("show(ref x);") && a.hints[1].at == lfind(ref fine, "x = 3;") + 6, "added code: the note is the code, after the line");
+    }
+    String wrong = format "{head}int main() {{\n    @watch mut String name = new String(\"a\");\n    return 0;\n}}\n";
+    LspAnalysis b = alone(ref wrong);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "added code: one problem for code that does not check");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, b.problems[0].start == lfind(ref wrong, "mut String name") && starts_with(ref b.problems[0].message, "in what `@watch` adds after line"), "added code: the problem is shown where the code is added");
+    }
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
     List<String> wanted = args();
@@ -992,6 +1064,14 @@ int main() {
     a_module_has_a_file_for_each_target(borrow t);
     println("an_unknown_name_is_reported");
     an_unknown_name_is_reported(borrow t);
+    println("a_branch_of_when_not_taken_is_not_checked");
+    a_branch_of_when_not_taken_is_not_checked(borrow t);
+    println("compile_functions_are_run");
+    compile_functions_are_run(borrow t);
+    println("annotations_are_run");
+    annotations_are_run(borrow t);
+    println("annotations_add_code");
+    annotations_add_code(borrow t);
     println("a_file_of_the_standard_library_is_checked_as_one");
     a_file_of_the_standard_library_is_checked_as_one(borrow t);
     println("a_file_named_like_a_module_of_the_standard_library_is_the_programs");

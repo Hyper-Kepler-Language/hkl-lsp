@@ -345,7 +345,7 @@ private List<String> texts_of(ref JsonValue items, ref str key) {
     return out;
 }
 
-private bool has(ref List<String> names, ref str name) {
+private bool listed(ref List<String> names, ref str name) {
     for (int i in 0..(ref names).len()) {
         if (ref names[i]).equals(ref name) {
             return true;
@@ -475,6 +475,25 @@ private void hover_shows_types(borrow Tally t, ref str server) {
     stopped(borrow t, borrow s, copy done);
 }
 
+// A program with annotations has no problems, and `@json` shows its declaration.
+private void annotations_are_known(borrow Tally t, ref str server) {
+    str annotated = "import std::string;\n\npublic annotation json(str name = \"\", bool skip = false) on type, field;\n\ninterface Keys {\n    String keys(ref self);\n\n    auto String keys(ref self) {\n        mut String out = new String(\"\");\n        for field in self {\n            if field has json && !field.json.skip {\n                (borrow out).push_str(field.json.name);\n            }\n        }\n        return out;\n    }\n}\n\n@json(name = \"config\")\ntype Config {\n    @json(name = \"port\") int port;\n    @json(skip = true) int cache;\n}\n\nextend Config with Keys auto;\n\nint main() {\n    return 0;\n}\n";
+    mut Session s = start(ref server);
+    open_doc(borrow s, ref annotated);
+    // `json` in `@json(name = "port")`.
+    int on_use = at(borrow s, "textDocument/hover", 20, 6);
+    int done = stop(borrow s);
+    run_it(borrow s);
+
+    started(borrow t, borrow s);
+    JsonValue found = diagnostics(borrow t, borrow s);
+    expect(borrow t, json_len(ref found) == 0, ref format "no problems: {found}");
+    JsonValue hover = reply(borrow t, borrow s, copy on_use, "hover");
+    str use_text = json_text(json_path(ref hover, "contents.value"));
+    expect(borrow t, contains(ref use_text, "public annotation json(str name = \"\", bool skip = false) on type, field;"), ref use_text);
+    stopped(borrow t, borrow s, copy done);
+}
+
 private void definition_outline_completion_and_colours(borrow Tally t, ref str server) {
     mut Session s = start(ref server);
     open_doc(borrow s, good);
@@ -508,17 +527,17 @@ private void definition_outline_completion_and_colours(borrow Tally t, ref str s
     List<str> wanted = split("width Vec2 point println List return float32 public private", ' ');
     for (int i in 0..(ref wanted).len()) {
         str one = copy wanted[i];
-        expect(borrow t, has(ref general, ref one), ref format "`{one}` is missing");
+        expect(borrow t, listed(ref general, ref one), ref format "`{one}` is missing");
     }
     JsonValue members_reply = reply(borrow t, borrow s, copy members_id, "completion");
     List<String> members = texts_of(json_get(ref members_reply, "items"), "label");
     String members_shown = shown(ref members);
-    expect(borrow t, has(ref members, "x") && has(ref members, "len"), ref members_shown);
-    expect(borrow t, !has(ref members, "width"), ref members_shown);
+    expect(borrow t, listed(ref members, "x") && listed(ref members, "len"), ref members_shown);
+    expect(borrow t, !listed(ref members, "width"), ref members_shown);
     JsonValue variants_reply = reply(borrow t, borrow s, copy variants_id, "completion");
     List<String> variants = texts_of(json_get(ref variants_reply, "items"), "label");
     String variants_shown = shown(ref variants);
-    expect(borrow t, has(ref variants, "NotFound") && !has(ref variants, "x"), ref variants_shown);
+    expect(borrow t, listed(ref variants, "NotFound") && !listed(ref variants, "x"), ref variants_shown);
 
     JsonValue tokens = reply(borrow t, borrow s, copy tokens_id, "semanticTokens");
     ref JsonValue data = json_get(ref tokens, "data");
@@ -586,7 +605,7 @@ private void the_standard_library_is_known(borrow Tally t, ref str server) {
     JsonValue completion = reply(borrow t, borrow s, copy completion_id, "completion");
     List<String> labels = texts_of(json_get(ref completion, "items"), "label");
     String labels_shown = shown(ref labels);
-    expect(borrow t, has(ref labels, "parse_int") && has(ref labels, "function"), ref labels_shown);
+    expect(borrow t, listed(ref labels, "parse_int") && listed(ref labels, "function"), ref labels_shown);
     stopped(borrow t, borrow s, copy done);
 }
 
@@ -727,7 +746,7 @@ private void a_program_of_several_files(borrow Tally t, ref str server) {
     expect(borrow t, is_at(json_path(json_item(ref imported, 0), "range.start"), 0, 0), ref format "at its start: {imported}");
     JsonValue completion = reply(borrow t, borrow s, copy completion_id, "completion");
     List<String> labels = texts_of(json_get(ref completion, "items"), "label");
-    expect(borrow t, has(ref labels, "start"), "start is offered");
+    expect(borrow t, listed(ref labels, "start"), "start is offered");
 
     List<JsonValue> after_open = published(borrow t, borrow s, ref both);
     List<JsonValue> after_rename = published(borrow t, borrow s, ref both);
@@ -898,6 +917,7 @@ int main() {
     run_test(borrow t, ref server, ref only, "errors_appear_and_disappear_as_the_text_changes", errors_appear_and_disappear_as_the_text_changes);
     run_test(borrow t, ref server, ref only, "several_quick_edits_are_checked_once", several_quick_edits_are_checked_once);
     run_test(borrow t, ref server, ref only, "hover_shows_types", hover_shows_types);
+    run_test(borrow t, ref server, ref only, "annotations_are_known", annotations_are_known);
     run_test(borrow t, ref server, ref only, "definition_outline_completion_and_colours", definition_outline_completion_and_colours);
     run_test(borrow t, ref server, ref only, "unknown_requests_get_an_error_and_closing_clears_problems", unknown_requests_get_an_error_and_closing_clears_problems);
     run_test(borrow t, ref server, ref only, "the_standard_library_is_known", the_standard_library_is_known);

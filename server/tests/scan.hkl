@@ -212,6 +212,23 @@ private void namespaces_hold_declarations(borrow Tally t, ref Scan builtin) {
     expect_len(borrow t, "definitions at `geo`", (ref spaces).len(), 1);
 }
 
+private const str when_src = "type Window {\n    int32 width;\n    when windows {\n        ptr<uint8> hwnd;\n    } else {\n        int32 display;\n    }\n}\n\nwhen windows {\n    int open_window() {\n        return 1;\n    }\n} else when linux and not arm64 {\n    int open_window() {\n        return 2;\n    }\n}\n";
+
+// What the branches of `when` hold is declared in the context around them: fields in
+// the type, functions at the top of the file.
+private void branches_of_when_hold_declarations(borrow Tally t, ref Scan builtin) {
+    Scan s = scan_file(ref when_src, ref builtin, new List<ScanDecl>());
+    ref List<ScanDecl> d = ref s.decls;
+    expect_len(borrow t, "declarations under when", (ref d).len(), 6);
+    expect_decl(borrow t, ref d, 0, "Window", ScanKind::Struct, "");
+    expect_decl(borrow t, ref d, 1, "width", ScanKind::Property, "Window");
+    expect_decl(borrow t, ref d, 2, "hwnd", ScanKind::Property, "Window");
+    expect_decl(borrow t, ref d, 3, "display", ScanKind::Property, "Window");
+    expect_decl(borrow t, ref d, 4, "open_window", ScanKind::Function, "");
+    expect_decl(borrow t, ref d, 5, "open_window", ScanKind::Function, "");
+    expect_kind(borrow t, ref s, ref when_src, "when windows {\n        ptr", ScanKind::Keyword, 0);
+}
+
 private int find_count(ref Scan library, ref Scan scanned, ref str src, ref str needle) {
     switch by (ref scanned).name_at(offset_of(ref src, ref needle)) {
         some name => { return (ref (ref library).find(ref name, none)).len(); }
@@ -316,6 +333,7 @@ int main() {
     broken_lines_do_not_stop_the_colours(borrow t);
     definitions_follow_names(borrow t, ref builtin);
     namespaces_hold_declarations(borrow t, ref builtin);
+    branches_of_when_hold_declarations(borrow t, ref builtin);
     imported_declarations_are_known(borrow t, ref builtin);
     the_built_in_declarations_are_scanned(borrow t, ref builtin);
     the_legend_matches(borrow t);

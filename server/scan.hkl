@@ -455,6 +455,9 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
     mut bool in_initializer = false;
     // Nesting of `( )` and `< >` inside an enum body, to tell `(A, B) Variant,` apart.
     mut int enum_nesting = 0;
+    // After `when` or `else` where declarations or fields stand: the branch that the
+    // next `{` opens holds what the context around it holds.
+    mut bool when_branch = false;
 
     int count = (ref toks).len();
     mut int i = 0;
@@ -464,7 +467,11 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
         if scan_sign_at(ref toks, copy i, Punct::LBrace) {
             ScanPending? taken = replace(borrow pending, none);
             mut ScanCtx next = ScanCtx::Code;
-            if in_decls {
+            if when_branch && ctx.shape == 1 {
+                next = ScanCtx::TypeBody(new String(ref ctx.owner));
+            } else if when_branch && in_decls {
+                next = ScanCtx::Decls(scan_copy_text(ref ctx.container), copy ctx.methods);
+            } else if in_decls {
                 switch by taken {
                     some found => {
                         next = switch by found {
@@ -478,13 +485,18 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
             }
             enum_nesting = 0;
             in_initializer = false;
+            when_branch = false;
             (borrow contexts).push(move next);
         } else if scan_sign_at(ref toks, copy i, Punct::RBrace) {
             ScanCtx? popped = (borrow contexts).pop();
             in_initializer = false;
+        } else if (in_decls || ctx.shape == 1) && (scan_kw_at(ref toks, copy i, Kw::When) || scan_kw_at(ref toks, copy i, Kw::Else)) {
+            // `when windows { ... } else { ... }` around declarations or fields.
+            when_branch = true;
         } else if in_decls && scan_sign_at(ref toks, copy i, Punct::Semi) {
             pending = none;
             in_initializer = false;
+            when_branch = false;
         } else if in_decls && scan_sign_at(ref toks, copy i, Punct::Eq) {
             in_initializer = true;
         } else if in_decls && (scan_kw_at(ref toks, copy i, Kw::Type) || scan_kw_at(ref toks, copy i, Kw::Enum) || scan_kw_at(ref toks, copy i, Kw::Interface)) {
@@ -507,6 +519,15 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
                 }
                 continue;
             }
+        } else if in_decls && scan_kw_at(ref toks, copy i, Kw::Annotation) && scan_ident_at(ref toks, i + 1) {
+            // `annotation json(str name = "") on type, field;`: `@json` names it.
+            String name = scan_name_text(ref toks[i + 1].tok);
+            scan_declare(ref toks, borrow s, i + 1, ref name, ScanKind::Function, scan_copy_text(ref ctx.container));
+            i += 2;
+            if scan_sign_at(ref toks, copy i, Punct::LParen) {
+                scan_params(ref toks, borrow s, i - 1, copy i);
+            }
+            continue;
         } else if in_decls && scan_kw_at(ref toks, copy i, Kw::Extend) {
             i += 1;
             if scan_sign_at(ref toks, copy i, Punct::Lt) {
@@ -540,7 +561,8 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
             && !in_initializer
             && scan_pending_none(ref pending)
             && (scan_sign_at(ref toks, i + 1, Punct::LParen) || scan_sign_at(ref toks, i + 1, Punct::Lt))
-            && !(scan_sign_at(ref toks, i - 1, Punct::ColonColon) || scan_sign_at(ref toks, i - 1, Punct::Dot)) {
+            && !(scan_sign_at(ref toks, i - 1, Punct::ColonColon) || scan_sign_at(ref toks, i - 1, Punct::Dot) || scan_sign_at(ref toks, i - 1, Punct::At)) {
+            // `@json(name = "port")` uses an annotation, and declares nothing.
             // `float32 area(ref self)`, `T max<T: Ordered>(copy T a, copy T b)`.
             ScanKind kind = if ctx.methods { ScanKind::Method; } else { ScanKind::Function; };
             String name = scan_name_text(ref toks[i].tok);
