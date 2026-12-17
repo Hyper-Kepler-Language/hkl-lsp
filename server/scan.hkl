@@ -589,7 +589,7 @@ private void scan_collect(ref List<Token> toks, borrow ScanState s) {
         } else if ctx.shape == 2
             && scan_type_ident_at(ref toks, copy i)
             && enum_nesting == 0
-            && (scan_sign_at(ref toks, i + 1, Punct::Comma) || scan_sign_at(ref toks, i + 1, Punct::RBrace)) {
+            && (scan_sign_at(ref toks, i + 1, Punct::Comma) || scan_sign_at(ref toks, i + 1, Punct::RBrace) || scan_sign_at(ref toks, i + 1, Punct::Eq)) {
             String name = scan_name_text(ref toks[i].tok);
             String? owner = new String(ref ctx.owner);
             scan_declare(ref toks, borrow s, copy i, ref name, ScanKind::EnumMember, move owner);
@@ -982,4 +982,152 @@ private String? scan_copy_text(ref String? text) {
         none => {}
     }
     return none;
+}
+
+// ----- the place of completion within an `import` -----
+
+// What completion is asked for within an `import`.
+public enum ImportSpot {
+    // Not within an `import`.
+    Elsewhere,
+    // A part of the path: `import `, `import std::`, `import geometry::sha`.
+    Path,
+    // A name of the list: `import std::text::{trim, `.
+    Names,
+}
+
+public type ImportPlace {
+    public ImportSpot spot;
+    // For `Path`, the parts before the one being typed: `std` in `import std::te`.
+    // For `Names`, the path of the module: `std`, `text`.
+    public List<String> path;
+    // For `Names`, the names the list has already, besides the one being typed.
+    public List<String> listed;
+}
+
+// Whether `src[from..to]` is white space only.
+private bool scan_blank(ref str src, copy int from, copy int to) {
+    for (int i in from..to) {
+        uint8 b = (ref src).byte(copy i);
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The path written before the `::` at `colons`, back to its `import`, in order; `none`
+// if no `import` starts it.
+private List<String>? scan_path_before(ref List<Token> toks, copy int colons) {
+    mut List<String> reversed = new List<String>();
+    mut int j = copy colons;
+    while true {
+        if !scan_sign_at(ref toks, copy j, Punct::ColonColon) || !scan_ident_at(ref toks, j - 1) {
+            return none;
+        }
+        (borrow reversed).push(scan_name_text(ref toks[j - 1].tok));
+        if scan_kw_at(ref toks, j - 2, Kw::Import) {
+            break;
+        }
+        j -= 2;
+    }
+    mut List<String> path = new List<String>();
+    mut int k = (ref reversed).len();
+    while k > 0 {
+        k -= 1;
+        (borrow path).push(new String(ref reversed[k]));
+    }
+    return path;
+}
+
+// Where in an `import` the word that starts at `word_start` is: what completion
+// offers there. `toks` are the tokens of `src`, as `lex_resilient` gives them.
+public ImportPlace import_place(ref str src, ref List<Token> toks, copy int word_start) {
+    mut ImportPlace out = new ImportPlace(ImportSpot::Elsewhere, new List<String>(), new List<String>());
+    // The last token before the word.
+    mut int last = -1;
+    for (int k in 0..(ref toks).len()) {
+        if toks[k].span.end > word_start {
+            break;
+        }
+        last = copy k;
+    }
+    if last < 0 || !scan_blank(ref src, copy toks[last].span.end, copy word_start) {
+        return out;
+    }
+    if scan_kw_at(ref toks, copy last, Kw::Import) {
+        out.spot = ImportSpot::Path;
+        return out;
+    }
+    if scan_sign_at(ref toks, copy last, Punct::ColonColon) {
+        switch by scan_path_before(ref toks, copy last) {
+            some path => {
+                out.spot = ImportSpot::Path;
+                out.path = move path;
+            }
+            none => {}
+        }
+        return out;
+    }
+    if !scan_sign_at(ref toks, copy last, Punct::LBrace) && !scan_sign_at(ref toks, copy last, Punct::Comma) {
+        return out;
+    }
+    // A list of names: back over names and commas to its `{`.
+    mut int open = copy last;
+    while open >= 0 && !scan_sign_at(ref toks, copy open, Punct::LBrace) {
+        bool listing = scan_sign_at(ref toks, copy open, Punct::Comma) || scan_is_name(ref toks[open].tok);
+        if !listing {
+            return out;
+        }
+        open -= 1;
+    }
+    if open < 0 {
+        return out;
+    }
+    switch by scan_path_before(ref toks, open - 1) {
+        some path => {
+            out.spot = ImportSpot::Names;
+            out.path = move path;
+        }
+        none => { return out; }
+    }
+    // The names of the list, on both sides of the word, up to its `}`.
+    mut int k = open + 1;
+    while k < (ref toks).len() {
+        if scan_is_name(ref toks[k].tok) {
+            if toks[k].span.start != word_start {
+                (borrow out.listed).push(scan_name_text(ref toks[k].tok));
+            }
+        } else if !scan_sign_at(ref toks, copy k, Punct::Comma) {
+            break;
+        }
+        k += 1;
+    }
+    return out;
+}
+
+// The paths of the `import` statements that are written out whole, up to their `;`:
+// `std`, `text` for `import std::text;`.
+public List<List<String>> import_paths(ref List<Token> toks) {
+    mut List<List<String>> out = new List<List<String>>();
+    for (int k in 0..(ref toks).len()) {
+        if !scan_kw_at(ref toks, copy k, Kw::Import) {
+            continue;
+        }
+        mut List<String> path = new List<String>();
+        mut int j = k + 1;
+        while scan_ident_at(ref toks, copy j) {
+            (borrow path).push(scan_name_text(ref toks[j].tok));
+            if !scan_sign_at(ref toks, j + 1, Punct::ColonColon) {
+                j += 1;
+                break;
+            }
+            j += 2;
+        }
+        bool ended = scan_sign_at(ref toks, copy j, Punct::Semi) || scan_kw_at(ref toks, copy j, Kw::As) || scan_sign_at(ref toks, copy j, Punct::LBrace);
+        if (ref path).len() > 0 && ended {
+            (borrow out).push(move path);
+        }
+    }
+    return out;
 }

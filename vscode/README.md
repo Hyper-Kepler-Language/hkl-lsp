@@ -12,7 +12,10 @@ in VS Code.
   checker and borrow checker on every change, so the editor shows what `hklc check`
   would report. Imports of the package, of its dependencies and of the standard
   library are followed.
-- **Hover, go to definition, outline and completion.**
+- **Hover, go to definition, outline and completion.** Within an `import`, completion
+  offers the modules of the standard library after `import std::`, the program's own
+  modules and packages after `import `, and the names a module offers within
+  `import std::text::{ }`.
 - **Build, run and debug** the open file, with no `launch.json` or `tasks.json`:
   - Ctrl+Shift+B offers the tasks `hkl: build`, `hkl: run` and `hkl: check`.
   - Ctrl+F5 builds the file and runs the program in a terminal.

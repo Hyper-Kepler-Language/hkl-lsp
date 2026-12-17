@@ -216,6 +216,22 @@ private const str when_src = "type Window {\n    int32 width;\n    when windows 
 
 // What the branches of `when` hold is declared in the context around them: fields in
 // the type, functions at the top of the file.
+// The variants of an enum with numbers, and those with annotations in front, whose
+// values are no variants.
+private void variants_with_annotations_are_found(borrow Tally t, ref Scan builtin) {
+    str src = "enum Level: uint8 {\n    @json(name = \"low\", as = Case::Upper) Low = 1,\n    @tag High = 200,\n    Top,\n}\n\nenum Shape {\n    @json(name = \"dot\") Point,\n    @a @marks::b(1) (int, float) Pair,\n}\n";
+    Scan scanned = scan_file(ref src, ref builtin, ref new List<ScanDecl>());
+    ref List<ScanDecl> d = ref scanned.decls;
+    expect_len(borrow t, "variants with annotations", (ref d).len(), 7);
+    expect_decl(borrow t, ref d, 0, "Level", ScanKind::Enum, "");
+    expect_decl(borrow t, ref d, 1, "Low", ScanKind::EnumMember, "Level");
+    expect_decl(borrow t, ref d, 2, "High", ScanKind::EnumMember, "Level");
+    expect_decl(borrow t, ref d, 3, "Top", ScanKind::EnumMember, "Level");
+    expect_decl(borrow t, ref d, 4, "Shape", ScanKind::Enum, "");
+    expect_decl(borrow t, ref d, 5, "Point", ScanKind::EnumMember, "Shape");
+    expect_decl(borrow t, ref d, 6, "Pair", ScanKind::EnumMember, "Shape");
+}
+
 private void branches_of_when_hold_declarations(borrow Tally t, ref Scan builtin) {
     Scan s = scan_file(ref when_src, ref builtin, new List<ScanDecl>());
     ref List<ScanDecl> d = ref s.decls;
@@ -324,8 +340,79 @@ private void the_legend_matches(borrow Tally t) {
     expect_true(borrow t, "literal", modifiers[4] == "literal" && mod_literal == 16);
 }
 
+// The place within an `import` of the word that ends where `src` ends.
+private ImportPlace place_at_end(ref str src) {
+    List<Token> toks = lex_resilient(ref src);
+    mut int start = (ref src).len();
+    while start > 0 {
+        uint8 b = (ref src).byte(start - 1);
+        bool word = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+        if !word {
+            break;
+        }
+        start -= 1;
+    }
+    return import_place(ref src, ref toks, copy start);
+}
+
+private String joined(ref List<String> parts) {
+    mut String out = new String("");
+    for (int i in 0..(ref parts).len()) {
+        if i > 0 {
+            (borrow out).push_str(" ");
+        }
+        (borrow out).push_str(ref parts[i]);
+    }
+    return out;
+}
+
+private void expect_place(borrow Tally t, ref str src, copy ImportSpot spot, ref str path, ref str listed) {
+    ImportPlace place = place_at_end(ref src);
+    String got_path = joined(ref place.path);
+    String got_listed = joined(ref place.listed);
+    bool right = place.spot == spot && got_path == path && got_listed == listed;
+    expect_true(borrow t, ref format "import place of `{src}`: path `{got_path}`, listed `{got_listed}`", copy right);
+}
+
+private void places_within_imports_are_found(borrow Tally t) {
+    expect_place(borrow t, "import ", ImportSpot::Path, "", "");
+    expect_place(borrow t, "int x;\nimport st", ImportSpot::Path, "", "");
+    expect_place(borrow t, "public import ", ImportSpot::Path, "", "");
+    expect_place(borrow t, "import std::", ImportSpot::Path, "std", "");
+    expect_place(borrow t, "import std::te", ImportSpot::Path, "std", "");
+    expect_place(borrow t, "import geometry::shapes::", ImportSpot::Path, "geometry shapes", "");
+    expect_place(borrow t, "import std::text::{", ImportSpot::Names, "std text", "");
+    expect_place(borrow t, "import std::text::{trim, ", ImportSpot::Names, "std text", "trim");
+    expect_place(borrow t, "import std::text::{trim,\n    Lines, sp", ImportSpot::Names, "std text", "trim Lines");
+    // The names after the place count too.
+    List<Token> toks = lex_resilient("import std::text::{trim, , split};\n");
+    ImportPlace both = import_place("import std::text::{trim, , split};\n", ref toks, 25);
+    String listed = joined(ref both.listed);
+    expect_true(borrow t, ref format "names on both sides: `{listed}`", both.spot == ImportSpot::Names && listed == "trim split");
+    // Elsewhere, completion is not about an `import`.
+    expect_place(borrow t, "", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "int main() {\n    Shape::", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text;\nint x = ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text;\n// import ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text as ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "call(a, ", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "int main() {", ImportSpot::Elsewhere, "", "");
+    expect_place(borrow t, "import std::text::{trim ", ImportSpot::Elsewhere, "", "");
+
+    List<Token> written = lex_resilient("import std::text;\nimport geometry::shapes as geo;\nimport std::list::{List};\nimport std::");
+    List<List<String>> paths = import_paths(ref written);
+    expect_true(borrow t, "three whole imports", (ref paths).len() == 3);
+    if (ref paths).len() == 3 {
+        String second = joined(ref paths[1]);
+        String third = joined(ref paths[2]);
+        expect_true(borrow t, ref format "the second is `{second}`", second == "geometry shapes");
+        expect_true(borrow t, ref format "the third is `{third}`", third == "std list");
+    }
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
+    places_within_imports_are_found(borrow t);
     Scan builtin = builtin_scan();
     declarations_are_found(borrow t, ref builtin);
     tokens_are_classified(borrow t, ref builtin);
@@ -333,6 +420,7 @@ int main() {
     broken_lines_do_not_stop_the_colours(borrow t);
     definitions_follow_names(borrow t, ref builtin);
     namespaces_hold_declarations(borrow t, ref builtin);
+    variants_with_annotations_are_found(borrow t, ref builtin);
     branches_of_when_hold_declarations(borrow t, ref builtin);
     imported_declarations_are_known(borrow t, ref builtin);
     the_built_in_declarations_are_scanned(borrow t, ref builtin);

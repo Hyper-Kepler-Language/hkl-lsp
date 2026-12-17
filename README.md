@@ -52,10 +52,12 @@ of its own; `hkl.server.path` can name any other.
 | Errors and warnings as you type | The compiler's parser, name resolution, type checker and borrow checker, on every change. What the code generator cannot build yet appears as a warning. |
 | Programs of several files | Imports are followed like the compiler does: modules of the package (`import geometry::shapes;`), of its dependencies in `hkl.toml` (`import mathlib::stats;`) and of the standard library (`import std::text;`), with the three levels of visibility (`private`, the package, `public`) and names written with their module (`shapes::area`). A file that is open in the editor is read from the editor, saved or not, so an edit in one file shows at once in the files that import it. |
 | Syntax highlighting | A TextMate grammar colours the file at once; the server then refines it with semantic tokens: it knows a `type` from an `enum` from an interface, a generic parameter, a parameter from a local, a method from a field, a library function. |
-| Hover | The type of the expression under the cursor, the declaration of the name (also for the standard library: `println`, `List`, ...), and a line about a keyword such as `borrow`. |
+| Hover | The type of the expression under the cursor, the declaration of the name (also for the standard library: `println`, `List`, ...), and a line about a keyword such as `borrow`. On the use of an annotation, what it changes: the code it adds, the lines it skips, the fields it hides. |
+| What annotations change | Code they add is shown as notes in the text (inlay hints). A line they skip is struck through and a field they hide is faded: each is a diagnostic of severity hint, with the tag `Deprecated` or `Unnecessary`, so every editor that knows the tags shows it and none counts it as a problem. Its message names the annotation: "`@frozen` on line 12 skips this line". |
 | Go to definition | Types, enum variants, functions, methods, fields, parameters and generic parameters of the file and of the modules it imports. On an `import`, the file it names. The standard library has no file to go to: it is inside the compiler; hover shows its declarations. |
 | Outline | Types with fields, enums with variants, interfaces, `extend` blocks with methods, functions, module-level variables. |
-| Completion | Declarations of the file, the modules it imports and the language's built-in ones, keywords, names used in the file; after `Type::` its variants and methods; after `.` fields and methods. |
+| Completion | Declarations of the file, the modules it imports and the language's built-in ones, keywords, names used in the file; after `Type::` its variants and methods; after `.` fields and methods. Within an `import`, see below. |
+| Completion of imports | After `import `: `std`, the packages under `[dependencies]` in `hkl.toml` (those taken with git as far as `hkl.lock` and the compiler's cache know them), and the modules and directories of modules of the package. After `import std::`: every module of the standard library, with the first sentence of its comment as the detail and the whole comment as documentation. After `import geometry::` or `import mathlib::`: the modules of that directory or package. Within `import std::text::{trim, }`: the names of the module that the file may use (functions, types, enums, interfaces, aliases, constants, module-level variables, namespaces, annotations, and what the module passes on with `public import`), with the declaration as the detail and its comment as documentation; the names the list has already are left out. After `import std::text::` the same names are offered as a list: choosing `trim` writes `{trim}`. |
 
 ## Build, run and debug
 
@@ -109,6 +111,11 @@ Limits, so nothing surprises:
   be looking at a module deeper in the tree (`geometry/solids.hkl` importing
   `counter`), takes the nearest directory above the file in which all its imports exist.
 - `hkl.toml` is read from disk: save it for a new dependency to count.
+- Completion opens by itself after `::` and, within an `import`, after `import `, `{`
+  and `,`; a typed space, `{` or `,` anywhere else opens nothing. The server leaves
+  filtering by what is typed to the editor. A package taken with git that is not in
+  `hkl.lock` and the cache yet is not offered: the server starts no git (`hklc check`
+  fetches it).
 - Where a module has a file for each target (`raw.windows-x64.hkl`,
   `raw.linux-x64.hkl`), an import takes the one for the machine the server runs on, as
   the compiler does without `--target`. The files for other targets are checked only
@@ -131,10 +138,13 @@ the earlier server, which was written in Rust:
   the one difference that open files come from the editor. The Rust server ran each
   check on its own thread with a time limit and caught panics; hkl can do neither, so
   here the check simply runs, and a compiler bug that stops the compiler stops the
-  server too (the editor then offers to restart it).
+  server too (the editor then offers to restart it). For completion within an
+  `import` it lists what can come next, the modules of `std` by `std_name` of the
+  compiler, and parses a module for the names it offers.
 - `scan.hkl` uses only the lexer. It follows the nesting of `{ }` to find declarations
   and classifies every token for highlighting. After a token the lexer rejects, it
-  starts again on the next line.
+  starts again on the next line. It also tells where in an `import` the word being
+  completed is.
 - `text.hkl` converts the compiler's byte offsets to the editor's UTF-16 positions.
 - `json.hkl` reads and writes JSON (the Rust server had `serde_json`), `wire.hkl` the
   `Content-Length` framing of the messages, `uri.hkl` `file:` URIs.
@@ -155,7 +165,7 @@ cd lsp\vscode; npm test                             # the grammar, tokenized wit
 `lsp\server\tests\protocol.hkl` writes what an editor would send to a file, runs the
 server with its input and output redirected, and checks the answers: problems
 appearing and going as the text changes, hover, go-to-definition, the outline,
-completion, semantic tokens, the standard library, a program of several files open
+completion (also within `import`), semantic tokens, the standard library, a program of several files open
 and changed without saving, unknown requests, the message framing, `file:` URIs and the
 token legend. It takes another server as its first argument and a part of a test name
 as its second.

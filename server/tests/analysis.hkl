@@ -584,6 +584,114 @@ private void a_package_taken_with_git_is_read_from_the_cache(borrow Tally t) {
     tree_drop(ref tree);
 }
 
+private bool chosen(ref List<LspImportChoice> choices, ref str name) {
+    for (int i in 0..(ref choices).len()) {
+        if (ref choices[i].name).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+private LspImportName? name_of(ref List<LspImportName> names, ref str name) {
+    for (int i in 0..(ref names).len()) {
+        if (ref names[i].name).equals(ref name) {
+            return new LspImportName(new String(ref names[i].name), new String(ref names[i].kind), new String(ref names[i].detail), new String(ref names[i].documentation));
+        }
+    }
+    return none;
+}
+
+private bool has_name(ref List<LspImportName> names, ref str name) {
+    for (int i in 0..(ref names).len()) {
+        if (ref names[i].name).equals(ref name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+private List<String> path_of(ref str written) {
+    mut List<String> out = new List<String>();
+    List<str> parts = split(ref written, ':');
+    for (int i in 0..(ref parts).len()) {
+        if (ref parts[i]).len() > 0 {
+            (borrow out).push(new String(ref parts[i]));
+        }
+    }
+    return out;
+}
+
+// What completes within `import`: packages taken with git are known from `hkl.lock`
+// and the cache, as for checking.
+private void imports_complete_from_the_lock_and_the_cache(borrow Tally t) {
+    str commit = "0123456789abcdef0123456789abcdef01234567";
+    str address = "https://example.invalid/owner/vec";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("app/hkl.toml"));
+    (borrow files).push(format "[package]\nname = \"app\"\n\n[dependencies]\nvec = {{ git = \"{address}\", version = \"0.1\" }}\n");
+    (borrow files).push(new String("app/hkl.lock"));
+    (borrow files).push(format "[[package]]\ngit = \"{address}\"\nversion = \"0.1.4\"\ncommit = \"{commit}\"\n");
+    (borrow files).push(new String("app/main.hkl"));
+    (borrow files).push(new String("import vec;\n\nint main() {\n    return vec_value();\n}\n"));
+    (borrow files).push(new String("app/geometry/shapes.hkl"));
+    (borrow files).push(new String("// Shapes.\npublic int sides() {\n    return 4;\n}\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/hkl.toml");
+    (borrow files).push(new String("[package]\nname = \"vec\"\nversion = \"0.1.4\"\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/lib.hkl");
+    (borrow files).push(new String("public import more;\n\npublic int vec_value() {\n    return 4;\n}\n\nint inside() {\n    return 5;\n}\n"));
+    (borrow files).push(format "cache/git/checkouts/{commit}/vec/more.hkl");
+    (borrow files).push(new String("public int more_value() {\n    return 6;\n}\n"));
+    Tree tree = tree_new("imports", ref files);
+    String cache = tree_path(ref tree, "cache");
+    unsafe {
+        set_env_var("HKL_CACHE", ref cache);
+    }
+    String main = tree_path(ref tree, "app/main.hkl");
+    LspOpenFiles open = new Map<String, String>();
+    List<List<String>> imports = new List<List<String>>();
+    List<LspImportChoice> first = lsp_import_choices(ref main, ref imports, ref new List<String>(), ref open);
+    expect(borrow t, chosen(ref first, "std") && chosen(ref first, "vec") && chosen(ref first, "geometry"), "imports: std, the package from the cache and a directory");
+    expect(borrow t, !chosen(ref first, "main") && !chosen(ref first, "cache"), "imports: not the file itself");
+    List<LspImportChoice> below = lsp_import_choices(ref main, ref imports, ref path_of("geometry"), ref open);
+    expect(borrow t, (ref below).len() == 1 && chosen(ref below, "shapes") && below[0].detail == "Shapes.", "imports: the modules of a directory");
+    List<LspImportChoice> in_vec = lsp_import_choices(ref main, ref imports, ref path_of("vec"), ref open);
+    expect(borrow t, (ref in_vec).len() == 1 && chosen(ref in_vec, "more"), "imports: the modules of a package, without lib");
+    // `vec` passes on `more`; what has no word is the package's own.
+    List<LspImportName> names = lsp_import_names(ref main, ref imports, ref path_of("vec"), ref open);
+    expect(borrow t, (ref names).len() == 2, "imports: two names of vec");
+    switch by name_of(ref names, "more_value") {
+        some found => { expect(borrow t, found.kind == "function" && found.detail == "int more_value()", "imports: a name passed on"); }
+        none => { expect(borrow t, false, "imports: more_value is passed on"); }
+    }
+    unsafe {
+        remove_env_var("HKL_CACHE");
+    }
+    tree_drop(ref tree);
+
+    // A document that was never saved imports from `std` only.
+    List<LspImportChoice> unsaved = lsp_import_choices("", ref imports, ref new List<String>(), ref open);
+    expect(borrow t, (ref unsaved).len() == 1 && chosen(ref unsaved, "std"), "imports: unsaved, std alone");
+    List<LspImportChoice> modules = lsp_import_choices("", ref imports, ref path_of("std"), ref open);
+    mut int count = 0;
+    while (ref std_name(copy count)).len() > 0 {
+        count += 1;
+    }
+    expect(borrow t, (ref modules).len() == count, "imports: every module of std");
+    List<LspImportName> math = lsp_import_names("", ref imports, ref path_of("std::math"), ref open);
+    switch by name_of(ref math, "pi") {
+        some found => { expect(borrow t, found.kind == "constant" && found.detail == "const float pi = 3.14159265358979323846", "imports: pi is a constant"); }
+        none => { expect(borrow t, false, "imports: std::math has pi"); }
+    }
+    switch by name_of(ref math, "Number") {
+        some found => { expect(borrow t, found.kind == "interface", "imports: Number is an interface"); }
+        none => { expect(borrow t, false, "imports: std::math has Number"); }
+    }
+    // `std::list` passes on the interfaces of `std::container` it lists.
+    List<LspImportName> list = lsp_import_names("", ref imports, ref path_of("std::list"), ref open);
+    expect(borrow t, has_name(ref list, "List") && has_name(ref list, "Container") && !has_name(ref list, "Sortable"), "imports: List and what std::list passes on");
+}
+
 private void files_that_import_each_other_are_read_once(borrow Tally t) {
     str a_src = "import b;\n\npublic int one() {\n    return 1;\n}\n\nint main() {\n    return two();\n}\n";
     str b_src = "import a;\n\npublic int two() {\n    return one() + 1;\n}\n";
@@ -1016,6 +1124,80 @@ private void annotations_add_code(borrow Tally t) {
     }
 }
 
+private const str leaves_out = "import std::io;\nimport std::meta;\nimport std::string;\n\npublic annotation frozen on variable {\n    compile void annotate(ref Meta m) {\n        for (int i in 0..(ref m.variable.changes).len()) {\n            if m.variable.changes[i].kind != UseKind::Set {\n                (ref m.variable.changes[i]).skip();\n            }\n        }\n    }\n}\n\npublic annotation internal on field;\n\npublic annotation public_only on type {\n    compile void annotate(ref Meta m) {\n        for (Field field in ref m.type.fields) {\n            if (ref field).carries(\"internal\") {\n                (ref m.type).hide(ref field);\n            }\n        }\n    }\n}\n\n";
+
+private void expect_removed(borrow Tally t, ref str src, ref LspAnalysis a, copy int index, ref str text, copy bool hidden, ref str message) {
+    if index >= (ref a.removed).len() {
+        expect(borrow t, false, ref format "left out: nothing for `{text}`");
+        return;
+    }
+    ref LspRemoved gone = ref a.removed[index];
+    String found = piece(ref src, copy gone.start, copy gone.end);
+    expect(borrow t, (ref found).equals(ref text), ref format "left out: `{found}` and not `{text}`");
+    expect(borrow t, gone.hidden == hidden, ref format "left out: whether `{text}` is a field");
+    expect(borrow t, (ref gone.message).equals(ref message), ref format "left out: {gone.message}");
+}
+
+// What an annotation skips or hides is known with its place and the annotation that
+// did it, and it is no problem of the program.
+private void annotations_leave_code_out(borrow Tally t) {
+    String src = format "{leaves_out}@public_only\ntype Account {{\n    int balance;\n    @internal String password;\n}}\n\nint main() {{\n    @frozen mut int x = 1;\n    x = 5 ;\n    x = x +\n        2;\n    return x - 1;\n}}\n";
+    LspAnalysis a = alone(ref src);
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "left out: no problems");
+    expect(borrow t, (ref a.removed).len() == 3, "left out: two statements and a field");
+    expect_removed(borrow t, ref src, ref a, 0, "String password;", true, "`@public_only` on line 27 hides this field");
+    expect_removed(borrow t, ref src, ref a, 1, "x = 5 ;", false, "`@frozen` on line 34 skips this line");
+    expect_removed(borrow t, ref src, ref a, 2, "x = x +\n        2;", false, "`@frozen` on line 34 skips these lines");
+    // The uses of the annotations say the same.
+    expect(borrow t, (ref a.done).len() == 3, "left out: three changes");
+    if (ref a.done).len() == 3 {
+        expect(borrow t, (ref a.done[0].text).equals("Hides the field `password`") && a.done[0].start == lfind(ref src, "@public_only\n"), "left out: what `@public_only` did");
+        expect(borrow t, (ref a.done[1].text).equals("Skips line 35") && a.done[1].start == lfind(ref src, "@frozen mut"), "left out: what `@frozen` did");
+    }
+
+    // Other problems are the same with it, and what is left out is still known.
+    String wrong = replaced(ref src, "return x - 1;", "return true;");
+    LspAnalysis b = alone(ref wrong);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1 && !b.problems[0].warning && b.problems[0].start == lfind(ref wrong, "true;"), "left out: an error elsewhere is the only problem");
+    expect(borrow t, (ref b.removed).len() == 3, "left out: known beside an error");
+
+    // What cannot be left out is an error at its place, and nothing is left out.
+    String used = replaced(ref src, "return x - 1;", "Account account = new Account(1, new String(\"a\"));\n    return x - 1;");
+    LspAnalysis c = alone(ref used);
+    show(ref c);
+    expect(borrow t, (ref c.problems).len() == 2 && !c.problems[0].warning && (ref c.removed).len() == 0, "left out: a field that is used is an error, and no hint");
+
+    // Without annotations, and with one that is declared and not used, there is nothing.
+    LspAnalysis none_used = alone("int main() {\n    mut int x = 1;\n    x = 5;\n    return x;\n}\n");
+    expect(borrow t, (ref none_used.removed).len() == 0 && (ref none_used.done).len() == 0, "left out: nothing without annotations");
+    LspAnalysis declared_only = alone(ref format "{leaves_out}int main() {{\n    return 0;\n}}\n");
+    expect(borrow t, no_problems(ref declared_only) && (ref declared_only.removed).len() == 0, "left out: nothing where no annotation is used");
+}
+
+// An annotation in another file skips a line of this one: the message names the file,
+// and each file shows only what is its own.
+private void an_annotation_of_another_file_leaves_code_out(borrow Tally t) {
+    String state = format "{leaves_out}@frozen\npublic mut int depth = 0;\n";
+    str main = "import state;\n\nint main() {\n    depth = 4;\n    return depth;\n}\n";
+    mut List<String> files = new List<String>();
+    (borrow files).push(new String("main.hkl"));
+    (borrow files).push(new String(ref main));
+    (borrow files).push(new String("state.hkl"));
+    (borrow files).push(new String(ref state));
+    Tree tree = tree_new("leftout", ref files);
+    LspAnalysis a = tree_check(ref tree, "main.hkl");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "left out from elsewhere: no problems");
+    expect(borrow t, (ref a.removed).len() == 1, "left out from elsewhere: one statement");
+    expect_removed(borrow t, ref main, ref a, 0, "depth = 4;", false, "`@frozen` on line 27 of `state.hkl` skips this line");
+    expect(borrow t, (ref a.done).len() == 0, "left out from elsewhere: the annotation is not in this file");
+    LspAnalysis own = tree_check(ref tree, "state.hkl");
+    expect(borrow t, (ref own.removed).len() == 0, "left out from elsewhere: nothing in the other file");
+    tree_drop(ref tree);
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
     List<String> wanted = args();
@@ -1058,6 +1240,8 @@ int main() {
     packages_and_their_dependencies(borrow t);
     println("a_package_taken_with_git_is_read_from_the_cache");
     a_package_taken_with_git_is_read_from_the_cache(borrow t);
+    println("imports_complete_from_the_lock_and_the_cache");
+    imports_complete_from_the_lock_and_the_cache(borrow t);
     println("files_that_import_each_other_are_read_once");
     files_that_import_each_other_are_read_once(borrow t);
     println("a_module_has_a_file_for_each_target");
@@ -1072,6 +1256,10 @@ int main() {
     annotations_are_run(borrow t);
     println("annotations_add_code");
     annotations_add_code(borrow t);
+    println("annotations_leave_code_out");
+    annotations_leave_code_out(borrow t);
+    println("an_annotation_of_another_file_leaves_code_out");
+    an_annotation_of_another_file_leaves_code_out(borrow t);
     println("a_file_of_the_standard_library_is_checked_as_one");
     a_file_of_the_standard_library_is_checked_as_one(borrow t);
     println("a_file_named_like_a_module_of_the_standard_library_is_the_programs");
