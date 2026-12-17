@@ -89,6 +89,29 @@ public type LspAnalysis {
     public List<LspImported> imports;
     // What annotations changed in the document, each a note at the place it is about.
     public List<LspHint> hints;
+    // What annotations left out of the document.
+    public List<LspRemoved> removed;
+    // What each use of an annotation in the document changed.
+    public List<LspDone> done;
+}
+
+// A part of the document that the program is built without: a statement that an
+// annotation skips, or a field that one hides.
+public type LspRemoved {
+    public int start;
+    public int end;
+    // Whether it is a field, and not a statement.
+    public bool hidden;
+    // Which annotation did it, and the line of that: "`@frozen` on line 3 skips this line".
+    public String message;
+}
+
+// One thing that the use of an annotation at `start..end` changed, as a sentence in
+// Markdown.
+public type LspDone {
+    public int start;
+    public int end;
+    public String text;
 }
 
 // A note of what an annotation changed, shown in the text where it is about: the
@@ -124,7 +147,7 @@ private const str lsp_manifest = "hkl.toml";
 private const str lsp_builtin_key = "builtin";
 
 private LspAnalysis lsp_empty_analysis() {
-    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>(), new List<LspHint>());
+    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>(), new List<LspHint>(), new List<LspRemoved>(), new List<LspDone>());
 }
 
 // ----- paths -----
@@ -267,6 +290,84 @@ private Annotated lsp_annotations(borrow Module module, ref List<LspLoadedFile> 
         }
     }
     return apply_annotations(borrow module, ref texts);
+}
+
+// The line of a place of the program, as a message in the document names it: "line 3",
+// or "line 3 of `util.hkl`" in another file.
+private String lsp_line_named(ref List<LspLoadedFile> files, copy Span span) {
+    int index = lsp_file_index(ref files, copy span);
+    ref LspLoadedFile file = ref files[index];
+    str text = (ref file.text).as_str();
+    mut int line = 1;
+    for (int i in 0..span.start - file.start) {
+        if i < (ref text).len() && (ref text).byte(copy i) == '\n' {
+            line += 1;
+        }
+    }
+    return if index == 0 { format "line {line}"; } else { format "line {line} of `{file.name}`"; };
+}
+
+// Code in a line of Markdown, also if it holds a backtick.
+private String lsp_code(ref str code) {
+    for (int i in 0..(ref code).len()) {
+        if (ref code).byte(copy i) == '`' {
+            return format "`` {code} ``";
+        }
+    }
+    return format "`{code}`";
+}
+
+// What one change did, as a sentence.
+private String lsp_change_text(ref List<LspLoadedFile> files, ref Change change) {
+    String line = lsp_line_named(ref files, copy change.at);
+    String code = if (ref change.code).len() > 0 { format ": {lsp_code(ref change.code)}"; } else { new String(""); };
+    return switch by (ref change.what).as_str() {
+        "skip" => format "Skips {line}",
+        "hide" => format "Hides the field `{change.name}`",
+        "after" => format "Adds after {line}{code}",
+        "before" => format "Adds before {line}{code}",
+        "on_entry" => format "Adds at the start of `{change.name}`{code}",
+        "on_exit" => format "Adds at the end of `{change.name}`{code}",
+        "wrap" => format "Wraps the body of `{change.name}`",
+        "add_method" => format "Adds methods{code}",
+        default => format "Adds declarations{code}",
+    };
+}
+
+// What annotations left out of the document, which is the first file and starts at 0,
+// and what the annotations used in it did.
+private void lsp_add_changes(borrow LspAnalysis out, ref List<LspLoadedFile> files, ref List<Change> changes) {
+    str src = (ref files[0].text).as_str();
+    int size = (ref src).len();
+    for (int i in 0..(ref changes).len()) {
+        ref Change change = ref changes[i];
+        if change.use_span.end <= size {
+            (borrow out.done).push(new LspDone(copy change.use_span.start, copy change.use_span.end, lsp_change_text(ref files, ref change)));
+        }
+        bool hidden = change.what == "hide";
+        if change.at.end > size || (!hidden && change.what != "skip") {
+            continue;
+        }
+        // The `;` goes with the statement.
+        mut int end = copy change.at.end;
+        mut int after = copy end;
+        while after < size && is_space((ref src).byte(copy after)) {
+            after += 1;
+        }
+        if after < size && (ref src).byte(copy after) == ';' {
+            end = after + 1;
+        }
+        String line = lsp_line_named(ref files, copy change.use_span);
+        str what = if hidden {
+            "hides this field";
+        } else if contains(src[change.at.start..end], "\n") {
+            "skips these lines";
+        } else {
+            "skips this line";
+        };
+        String message = format "`@{change.shown}` on {line} {what}";
+        (borrow out.removed).push(new LspRemoved(copy change.at.start, copy end, copy hidden, move message));
+    }
 }
 
 private int lsp_next_start(ref List<LspLoadedFile> files) {
@@ -882,6 +983,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
                 (borrow out.hints).push(new LspHint(copy annotated.hints[i].start, new String(ref annotated.hints[i].text)));
             }
         }
+        lsp_add_changes(borrow out, ref program, ref annotated.changes);
         if lsp_only_warnings(ref annotated.diags) {
             lsp_add_diags(borrow diags, replace(borrow annotated.diags, new List<Diag>()));
         } else {

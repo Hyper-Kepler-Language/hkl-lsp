@@ -76,7 +76,7 @@ private type LspServer {
 }
 
 private LspAnalysis lsp_no_analysis() {
-    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>(), new List<LspHint>());
+    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>(), new List<LspHint>(), new List<LspRemoved>(), new List<LspDone>());
 }
 
 private Scan lsp_no_scan() {
@@ -297,6 +297,14 @@ private void lsp_invalidate_all(borrow LspServer server) {
     }
 }
 
+// `DiagnosticSeverity.Hint` and the `DiagnosticTag`s of the protocol: an editor fades
+// what is unnecessary and strikes through what is deprecated.
+private const int lsp_severity_hint = 4;
+private const int lsp_tag_unnecessary = 1;
+private const int lsp_tag_deprecated = 2;
+
+// The problems of a document, and what annotations left out of it: those are hints,
+// which an editor draws in the text and does not count as problems.
 private JsonValue lsp_diagnostics(ref LspDoc doc) {
     mut JsonValue diagnostics = json_array();
     for (int i in 0..(ref doc.analysis.problems).len()) {
@@ -307,6 +315,17 @@ private JsonValue lsp_diagnostics(ref LspDoc doc) {
             "severity", json_of_int(copy severity)),
             "source", json_of_str("hkl")),
             "message", json_of_str(ref p.message));
+        json_push(borrow diagnostics, move one);
+    }
+    for (int i in 0..(ref doc.analysis.removed).len()) {
+        ref LspRemoved gone = ref doc.analysis.removed[i];
+        int tag = if gone.hidden { copy lsp_tag_unnecessary; } else { copy lsp_tag_deprecated; };
+        JsonValue one = json_put(json_put(json_put(json_put(json_put(json_object(),
+            "range", lsp_doc_range(ref doc, copy gone.start, copy gone.end)),
+            "severity", json_of_int(copy lsp_severity_hint)),
+            "source", json_of_str("hkl")),
+            "message", json_of_str(ref gone.message)),
+            "tags", json_append(json_array(), json_of_int(copy tag)));
         json_push(borrow diagnostics, move one);
     }
     return json_put(json_put(json_put(json_object(), "uri", json_of_str(ref doc.uri)), "version", json_copy(ref doc.version)), "diagnostics", move diagnostics);
@@ -523,6 +542,41 @@ private void lsp_hover_decls(ref List<ScanDecl> decls, ref str source, ref str m
     }
 }
 
+// What the use of an annotation whose name is at `start..end` changed, as a list, or
+// nothing if there is none or it changed nothing.
+private String lsp_hover_done(ref LspDoc doc, copy int start, copy int end) {
+    mut String out = new String("");
+    mut int more = 0;
+    mut int shown = 0;
+    for (int i in 0..(ref doc.analysis.done).len()) {
+        ref LspDone done = ref doc.analysis.done[i];
+        if start < done.start || end > done.end {
+            continue;
+        }
+        // The name, and not the values after it.
+        mut bool in_name = true;
+        for (int at in done.start..start) {
+            if doc.source[at] == '(' {
+                in_name = false;
+            }
+        }
+        if !in_name {
+            continue;
+        }
+        if shown == 10 {
+            more += 1;
+            continue;
+        }
+        (borrow out).push_str(if shown == 0 { "Here it changes the program:\n"; } else { "\n"; });
+        (borrow out).push_str(ref format "- {done.text}");
+        shown += 1;
+    }
+    if more > 0 {
+        (borrow out).push_str(ref format "\n- and {more} more");
+    }
+    return out;
+}
+
 private JsonValue lsp_hover(ref LspServer server, ref LspDoc doc, ref JsonValue params) {
     int offset = lsp_doc_offset(ref doc, ref params);
     mut int found = -1;
@@ -583,6 +637,10 @@ private JsonValue lsp_hover(ref LspServer server, ref LspDoc doc, ref JsonValue 
             lsp_hover_decls(ref library, std_text("builtin"), "", borrow seen, borrow lines);
         }
         none => {}
+    }
+    String done = lsp_hover_done(ref doc, copy start, copy end);
+    if (ref done).len() > 0 {
+        (borrow lines).push(move done);
     }
     if (ref lines).len() == 0 {
         return json_null();
