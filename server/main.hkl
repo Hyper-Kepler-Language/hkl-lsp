@@ -76,7 +76,7 @@ private type LspServer {
 }
 
 private LspAnalysis lsp_no_analysis() {
-    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>());
+    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>(), new List<LspHint>());
 }
 
 private Scan lsp_no_scan() {
@@ -352,7 +352,7 @@ private void lsp_handle(borrow LspServer server, ref JsonValue message) {
     }
     bool known = method == "textDocument/semanticTokens/full" || method == "textDocument/hover"
         || method == "textDocument/definition" || method == "textDocument/documentSymbol"
-        || method == "textDocument/completion";
+        || method == "textDocument/completion" || method == "textDocument/inlayHint";
     if !known {
         lsp_reply_error(move id, -32601, ref format "hkl-lsp does not handle `{method}`");
         return;
@@ -380,6 +380,9 @@ private JsonValue lsp_answer(ref LspServer server, ref LspDoc doc, ref str metho
     }
     if method == "textDocument/documentSymbol" {
         return lsp_document_symbols(ref doc);
+    }
+    if method == "textDocument/inlayHint" {
+        return lsp_inlay_hints(ref doc);
     }
     return lsp_completion(ref server, ref doc, ref params);
 }
@@ -459,6 +462,7 @@ private JsonValue lsp_capabilities() {
     json_set(borrow capabilities, "documentSymbolProvider", json_of_bool(true));
     json_set(borrow capabilities, "completionProvider", json_put(json_object(), "triggerCharacters", move triggers));
     json_set(borrow capabilities, "semanticTokensProvider", move tokens);
+    json_set(borrow capabilities, "inlayHintProvider", json_of_bool(true));
     JsonValue info = json_put(json_put(json_object(), "name", json_of_str("hkl-lsp")), "version", json_of_str(ref lsp_version));
     return json_put(json_put(json_object(), "capabilities", move capabilities), "serverInfo", move info);
 }
@@ -735,6 +739,23 @@ private JsonValue lsp_symbol_json(ref LspDoc doc, ref LspSymbol symbol) {
     json_set(borrow out, "range", lsp_doc_range(ref doc, copy start, copy end));
     json_set(borrow out, "selectionRange", lsp_doc_range(ref doc, copy start, copy end));
     json_set(borrow out, "children", move children);
+    return out;
+}
+
+// What annotations changed in the document: the code they add after or before a line,
+// at the start and the end of a function, and what they leave out, each where it is
+// about. The editor asks for a range; every note is given, and it shows those in it.
+private JsonValue lsp_inlay_hints(ref LspDoc doc) {
+    mut JsonValue out = json_array();
+    for (int i in 0..(ref doc.analysis.hints).len()) {
+        ref LspHint note = ref doc.analysis.hints[i];
+        if note.at > (ref doc.source).len() {
+            continue;
+        }
+        LinePosition at = (ref doc.index).position(ref doc.source, copy note.at);
+        JsonValue one = json_put(json_put(json_put(json_object(), "position", lsp_position(ref at)), "label", json_of_str(ref note.label)), "paddingLeft", json_of_bool(true));
+        json_push(borrow out, move one);
+    }
     return out;
 }
 

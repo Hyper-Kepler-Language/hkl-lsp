@@ -87,6 +87,15 @@ public type LspAnalysis {
     public List<LspSymbol>? symbols;
     // Empty when the document does not parse.
     public List<LspImported> imports;
+    // What annotations changed in the document, each a note at the place it is about.
+    public List<LspHint> hints;
+}
+
+// A note of what an annotation changed, shown in the text where it is about: the
+// code it adds, or that it leaves something out.
+public type LspHint {
+    public int at;
+    public String label;
 }
 
 // The text of the files open in the editor, by `path_key`.
@@ -115,7 +124,7 @@ private const str lsp_manifest = "hkl.toml";
 private const str lsp_builtin_key = "builtin";
 
 private LspAnalysis lsp_empty_analysis() {
-    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>());
+    return new LspAnalysis(new List<LspProblem>(), new List<LspTypeAt>(), none, new List<LspImported>(), new List<LspHint>());
 }
 
 // ----- paths -----
@@ -865,6 +874,12 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
         mut Resolved resolved = resolve(ref module);
         diags = replace(borrow resolved.diags, new List<Diag>());
         lsp_add_diags(borrow diags, replace(borrow worked.diags, new List<Diag>()));
+        // What annotations changed in the document, which starts at 0.
+        for (int i in 0..(ref annotated.hints).len()) {
+            if annotated.hints[i].start <= (ref src).len() {
+                (borrow out.hints).push(new LspHint(copy annotated.hints[i].start, new String(ref annotated.hints[i].text)));
+            }
+        }
         if lsp_only_warnings(ref annotated.diags) {
             lsp_add_diags(borrow diags, replace(borrow annotated.diags, new List<Diag>()));
         } else {
@@ -894,7 +909,6 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
                 lsp_add_diags(borrow diags, compile_problems(ref module, borrow result.info, borrow result.later, ref worked.globals));
             }
             lsp_add_diags(borrow diags, replace(borrow result.diags, new List<Diag>()));
-            relocate(ref module, borrow diags);
             // What the code generator cannot compile yet would fail `hklc build`, so it
             // is shown too: as a warning, because the program itself is correct and
             // `hklc check` accepts it.
@@ -910,6 +924,9 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
                 lsp_add_diags(borrow diags, replace(borrow made.diags, new List<Diag>()));
             }
         }
+        // A message about code that `auto` or an annotation wrote is shown where it was
+        // written.
+        relocate(ref module, borrow diags);
     }
 
     mut List<LspProblem> problems = new List<LspProblem>();

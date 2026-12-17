@@ -995,6 +995,27 @@ private void annotations_are_run(borrow Tally t) {
     }
 }
 
+// An annotation that adds code: the program has no false problems, a mistake in what
+// it adds is shown where it is added, and the editor gets a note of the added code.
+private void annotations_add_code(borrow Tally t) {
+    str head = "import std::io;\nimport std::meta;\nimport std::string;\n\nannotation watch on variable {\n    compile void annotate(ref Meta m) {\n        for (Use use in ref m.variable.changes) {\n            (ref use).after(code { show(ref $(m.variable)); });\n        }\n    }\n}\n\nvoid show(ref int value) {\n    println(ref format \"{value}\");\n}\n\n";
+    String fine = format "{head}int main() {{\n    @watch mut int x = 2;\n    x = 3;\n    return x;\n}}\n";
+    LspAnalysis a = alone(ref fine);
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "added code: no problems");
+    expect(borrow t, (ref a.hints).len() == 2, "added code: a note for each change");
+    if (ref a.hints).len() == 2 {
+        expect(borrow t, (ref a.hints[0].label).equals("show(ref x);") && a.hints[1].at == lfind(ref fine, "x = 3;") + 6, "added code: the note is the code, after the line");
+    }
+    String wrong = format "{head}int main() {{\n    @watch mut String name = new String(\"a\");\n    return 0;\n}}\n";
+    LspAnalysis b = alone(ref wrong);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "added code: one problem for code that does not check");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, b.problems[0].start == lfind(ref wrong, "mut String name") && starts_with(ref b.problems[0].message, "in what `@watch` adds after line"), "added code: the problem is shown where the code is added");
+    }
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
     List<String> wanted = args();
@@ -1049,6 +1070,8 @@ int main() {
     compile_functions_are_run(borrow t);
     println("annotations_are_run");
     annotations_are_run(borrow t);
+    println("annotations_add_code");
+    annotations_add_code(borrow t);
     println("a_file_of_the_standard_library_is_checked_as_one");
     a_file_of_the_standard_library_is_checked_as_one(borrow t);
     println("a_file_named_like_a_module_of_the_standard_library_is_the_programs");
