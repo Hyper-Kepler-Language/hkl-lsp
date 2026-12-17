@@ -852,8 +852,10 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
         mut List<int> file_starts = new List<int>();
         mut List<List<FileImport>> file_imports = new List<List<FileImport>>();
         mut List<int> file_packages = new List<int>();
+        mut List<List<int>> line_starts = new List<List<int>>();
         for (int i in 0..(ref program).len()) {
             (borrow file_starts).push(copy program[i].start);
+            (borrow line_starts).push(line_starts_of((ref program[i].text).as_str(), copy program[i].start));
         }
         for (int i in 0..(ref files).len()) {
             (borrow file_packages).push(copy files[i].package);
@@ -864,7 +866,7 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             (borrow file_imports).push(move taken);
             lsp_move_items(borrow files[i].items, borrow all_items);
         }
-        mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>(), new List<List<String>>(), new List<Added>());
+        mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>(), new List<List<String>>(), new List<Added>(), move line_starts);
 
         // As in the compiler's driver: the constants that `compile` functions work
         // out are worked out first.
