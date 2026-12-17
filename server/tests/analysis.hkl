@@ -979,6 +979,22 @@ private void compile_functions_are_run(borrow Tally t) {
     }
 }
 
+// The `annotate` of an annotation runs here too: what it rejects is shown at the
+// annotation, and a program it accepts has no problems.
+private void annotations_are_run(borrow Tally t) {
+    str head = "import std::meta;\nimport std::text;\n\nannotation json on field {\n    compile void annotate(ref Meta m) {\n        if starts_with(ref m.field.type_name, \"ptr\") {\n            (ref m).error(\"a pointer cannot be written as JSON\");\n        }\n    }\n}\n\n";
+    LspAnalysis a = alone(ref format "{head}type Fine {{\n    @json int a;\n}}\n\nint main() {{\n    return 0;\n}}\n");
+    show(ref a);
+    expect(borrow t, no_problems(ref a), "annotate: no problems");
+    String wrong = format "{head}type Raw {{\n    @json ptr<int> a;\n}}\n\nint main() {{\n    return 0;\n}}\n";
+    LspAnalysis b = alone(ref wrong);
+    show(ref b);
+    expect(borrow t, (ref b.problems).len() == 1, "annotate: one problem for the pointer");
+    if (ref b.problems).len() == 1 {
+        expect(borrow t, b.problems[0].start == lfind(ref wrong, "@json ptr") && ends_with(ref b.problems[0].message, "a pointer cannot be written as JSON"), "annotate: the problem is shown at the annotation");
+    }
+}
+
 int main() {
     mut Tally t = new Tally(0, 0);
     List<String> wanted = args();
@@ -1031,6 +1047,8 @@ int main() {
     a_branch_of_when_not_taken_is_not_checked(borrow t);
     println("compile_functions_are_run");
     compile_functions_are_run(borrow t);
+    println("annotations_are_run");
+    annotations_are_run(borrow t);
     println("a_file_of_the_standard_library_is_checked_as_one");
     a_file_of_the_standard_library_is_checked_as_one(borrow t);
     println("a_file_named_like_a_module_of_the_standard_library_is_the_programs");

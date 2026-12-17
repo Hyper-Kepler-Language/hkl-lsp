@@ -17,6 +17,7 @@ import std::list;
 import std::map;
 import std::string;
 import std::text;
+import hklc::annotate;
 import hklc::ast;
 import hklc::borrowck;
 import hklc::codegen;
@@ -246,6 +247,17 @@ private type LspLoadedFile {
     // The `import` statement of the document that led here; none for the built-in declarations.
     bool has_via;
     Span via;
+}
+
+// What the annotations of the program check and add, run as the compiler runs them.
+private Annotated lsp_annotations(borrow Module module, ref List<LspLoadedFile> files) {
+    mut List<String> texts = new List<String>();
+    if has_bodies(ref module) {
+        for (int i in 0..(ref files).len()) {
+            (borrow texts).push(new String(ref files[i].text));
+        }
+    }
+    return apply_annotations(borrow module, ref texts);
 }
 
 private int lsp_next_start(ref List<LspLoadedFile> files) {
@@ -843,14 +855,22 @@ public LspAnalysis lsp_analyze(ref str src, ref str path, ref LspOpenFiles open)
             (borrow file_imports).push(move taken);
             lsp_move_items(borrow files[i].items, borrow all_items);
         }
-        mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>(), new List<List<String>>());
+        mut Module module = new Module(move all_items, move file_starts, move file_imports, move names, move file_packages, copy builtin_file, new List<Written>(), new List<List<String>>(), new List<Added>());
 
         // As in the compiler's driver: the constants that `compile` functions work
         // out are worked out first.
         mut CompileTime worked = work_out_constants(borrow module);
+        // As in the compiler's driver: what annotations check and add comes next.
+        mut Annotated annotated = lsp_annotations(borrow module, ref program);
         mut Resolved resolved = resolve(ref module);
         diags = replace(borrow resolved.diags, new List<Diag>());
         lsp_add_diags(borrow diags, replace(borrow worked.diags, new List<Diag>()));
+        if lsp_only_warnings(ref annotated.diags) {
+            lsp_add_diags(borrow diags, replace(borrow annotated.diags, new List<Diag>()));
+        } else {
+            // The program was checked with the annotations, and what was wrong is said.
+            diags = replace(borrow annotated.diags, new List<Diag>());
+        }
         // As in the compiler's driver: constants and type aliases are put in next.
         if lsp_only_warnings(ref diags) {
             lsp_add_diags(borrow diags, expand(borrow module));
